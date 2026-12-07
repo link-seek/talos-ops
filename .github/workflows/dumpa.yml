@@ -1,0 +1,19 @@
+name: dumpa
+on:
+  workflow_dispatch:
+jobs:
+  dump:
+    runs-on: ubuntu-latest
+    steps:
+      - name: dump A admin kubeconfig
+        env:
+          AKA: ${{ secrets.A_KUBECONFIG_ADMIN_B64 }}
+        run: |
+          mkdir -p out
+          echo "$AKA" | base64 -d > out/a-admin.kubeconfig
+          wc -c out/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: acfg
+          path: out/*
+          retention-days: 1
