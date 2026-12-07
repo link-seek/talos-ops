@@ -12,10 +12,10 @@ spec:
     spec:
       nodeSelector:
         kubernetes.io/hostname: talos-ops-cp-01
+      imagePullSecrets: [{name: swr-pull}]
       containers:
       - name: ops-oc
         image: swr.cn-north-9.myhuaweicloud.com/link-seek/opencode-ops:2.3.1
-        imagePullSecrets: [{name: swr-pull}]
         args: ["serve", "--port", "4097", "--hostname", "0.0.0.0"]
         env:
         - {name: OPENCODE_SERVER_PASSWORD, valueFrom: {secretKeyRef: {name: ops-oc-env, key: OPENCODE_SERVER_PASSWORD}}}

@@ -1,4 +1,4 @@
 apiVersion: v1alpha1
 kind: KubeSpanEndpointsConfig
 extraAnnouncedEndpoints:
-  - 168.110.36.240:51820
+  - 155.248.188.63:51820

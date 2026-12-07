@@ -28,7 +28,7 @@ spec:
         - {name: MAX_BODY_BYTES, value: "20971520"}
         readinessProbe: {httpGet: {path: /health/liveliness, port: 14002}, initialDelaySeconds: 5, periodSeconds: 10}
         livenessProbe: {httpGet: {path: /health/liveliness, port: 14002}, initialDelaySeconds: 10, periodSeconds: 20}
-        resources: {requests: {cpu: 200m, memory: 256Mi}, limits: {cpu: "1", memory: 1Gi}}
+        resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {cpu: "1", memory: 512Mi}}
 ---
 apiVersion: v1
 kind: Service
@@ -67,7 +67,7 @@ spec:
         - {name: MAX_BODY_BYTES, value: "20971520"}
         readinessProbe: {httpGet: {path: /health/liveliness, port: 14003}, initialDelaySeconds: 5, periodSeconds: 10}
         livenessProbe: {httpGet: {path: /health/liveliness, port: 14003}, initialDelaySeconds: 10, periodSeconds: 20}
-        resources: {requests: {cpu: 200m, memory: 256Mi}, limits: {cpu: "1", memory: 1Gi}}
+        resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {cpu: "1", memory: 512Mi}}
 ---
 apiVersion: v1
 kind: Service

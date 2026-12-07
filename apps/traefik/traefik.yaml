@@ -38,7 +38,7 @@ data:
         ops-oc:
           loadBalancer:
             servers:
-              - url: "http://ops-oc.ops-oc.svc.cluster.local:4097"
+              - url: "http://10.100.224.173:4097"
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -54,7 +54,9 @@ spec:
     metadata: {labels: {app: traefik}}
     spec:
       hostNetwork: true
-      dnsPolicy: ClusterFirstWithHostNet
+      dnsPolicy: Default
+      dnsConfig:
+        nameservers: ["223.5.5.5","1.1.1.1"]
       nodeSelector: {kubernetes.io/hostname: talos-ops-edge-01}
       tolerations: [{key: dedicated, operator: Equal, value: egress, effect: NoSchedule}]
       containers:
@@ -70,7 +72,7 @@ spec:
         volumeMounts:
         - {name: config, mountPath: /etc/traefik}
         - {name: data, mountPath: /data}
-        resources: {requests: {cpu: 100m, memory: 128Mi}, limits: {cpu: "1", memory: 512Mi}}
+        resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {cpu: "1", memory: 384Mi}}
       volumes:
       - {name: config, configMap: {name: traefik-config}}
       - {name: data, emptyDir: {}}
