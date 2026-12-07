@@ -1,0 +1,14 @@
+apiVersion: v1alpha1
+kind: HostnameConfig
+auto: off
+hostname: talos-ops-edge-01
+---
+apiVersion: v1alpha1
+kind: KubeNodeConfig
+labels:
+  topology.kubernetes.io/region: ap-tokyo-1
+taints:
+  dedicated: egress:NoSchedule
+nodeIP:
+  validSubnets:
+    - 10.0.0.0/24

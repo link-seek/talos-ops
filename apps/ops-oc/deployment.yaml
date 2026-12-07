@@ -1,0 +1,50 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ops-oc
+  namespace: ops-oc
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: ops-oc}}
+  template:
+    metadata: {labels: {app: ops-oc}}
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: talos-ops-cp-01
+      containers:
+      - name: ops-oc
+        image: swr.cn-north-9.myhuaweicloud.com/link-seek/opencode-ops:2.3.1
+        imagePullSecrets: [{name: swr-pull}]
+        args: ["serve", "--port", "4097", "--hostname", "0.0.0.0"]
+        env:
+        - {name: OPENCODE_SERVER_PASSWORD, valueFrom: {secretKeyRef: {name: ops-oc-env, key: OPENCODE_SERVER_PASSWORD}}}
+        - {name: LITELLM_BASE_URL, value: "http://opencode-go-policy.gateway.svc.cluster.local:14002"}
+        - {name: HCLOUD_REGION, value: "cn-north-9"}
+        - {name: GIT_AUTHOR_NAME, value: "ops-oc"}
+        - {name: GIT_AUTHOR_EMAIL, value: "ops-oc@local"}
+        ports: [{name: http, containerPort: 4097}]
+        volumeMounts:
+        - {name: data, mountPath: /root/.local/share/opencode}
+        - {name: workspace, mountPath: /workspace}
+        readinessProbe:
+          tcpSocket: {port: 4097}
+          initialDelaySeconds: 20
+          periodSeconds: 10
+        resources:
+          requests: {cpu: 200m, memory: 512Mi}
+          limits: {cpu: "2", memory: 3Gi}
+      volumes:
+      - {name: data, hostPath: {path: /var/lib/ops-oc/data, type: DirectoryOrCreate}}
+      - {name: workspace, hostPath: {path: /var/lib/ops-oc/workspace, type: DirectoryOrCreate}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ops-oc
+  namespace: ops-oc
+spec:
+  type: NodePort
+  selector: {app: ops-oc}
+  ports:
+  - {name: http, port: 4097, targetPort: 4097, nodePort: 30497}

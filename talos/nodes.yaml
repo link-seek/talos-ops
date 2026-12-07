@@ -3,9 +3,18 @@ nodes:
 - name: talos-ops-cp-01
   role: controlplane
   arch: amd64
-  address: 192.168.0.200
-  public_ip: ""
+  address: 192.168.1.69
+  public_ip: 121.37.127.185
   install_disk: /dev/vda
   tailscale_hostname: talos-ops-cp-01
-  node_cidr: 192.168.0.0/24
-  cluster_endpoint: https://192.168.0.200:6443
+  node_cidr: 192.168.1.0/24
+  cluster_endpoint: https://192.168.1.69:6443
+- name: talos-ops-edge-01
+  role: worker
+  arch: amd64
+  address: 10.0.0.4
+  public_ip: 168.110.36.240
+  install_disk: /dev/sda
+  tailscale_hostname: talos-ops-edge-01
+  node_cidr: 10.0.0.0/24
+  cluster_endpoint: https://192.168.1.69:6443

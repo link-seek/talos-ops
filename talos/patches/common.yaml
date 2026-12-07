@@ -9,9 +9,15 @@ hostDNS:
 ---
 apiVersion: v1alpha1
 kind: RegistryMirrorConfig
+name: registry.k8s.io
+endpoints:
+  - url: https://k8s.m.daocloud.io
+---
+apiVersion: v1alpha1
+kind: RegistryMirrorConfig
 name: ghcr.io
 endpoints:
-  - url: https://swr.cn-north-4.myhuaweicloud.com
+  - url: https://ghcr.m.daocloud.io
 skipFallback: true
 ---
 apiVersion: v1alpha1
