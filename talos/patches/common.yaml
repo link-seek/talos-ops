@@ -1,0 +1,21 @@
+apiVersion: v1alpha1
+kind: ResolverConfig
+nameservers:
+  - address: 223.5.5.5
+  - address: 119.29.29.29
+hostDNS:
+  enabled: true
+  forwardKubeDNSToHost: true
+---
+apiVersion: v1alpha1
+kind: RegistryMirrorConfig
+name: ghcr.io
+endpoints:
+  - url: https://swr.cn-north-4.myhuaweicloud.com
+skipFallback: true
+---
+apiVersion: v1alpha1
+kind: RegistryMirrorConfig
+name: docker.io
+endpoints:
+  - url: https://docker.m.daocloud.io
