@@ -31,14 +31,18 @@ jobs:
           echo "$KD"  | base64 -d > /tmp/bd.yaml; python3 /tmp/rewrite.py /tmp/bd.yaml https://121.37.127.185:6443
           echo "$AKA" | base64 -d > /tmp/aa.yaml; python3 /tmp/rewrite.py /tmp/aa.yaml https://121.37.127.178:6443
           echo "$AKD" | base64 -d > /tmp/ad.yaml; python3 /tmp/rewrite.py /tmp/ad.yaml https://121.37.127.178:6443
+      - name: connectivity probe
+        run: |
+          echo "probe B 121.37.127.185:6443/healthz:"
+          curl -sk --max-time 8 https://121.37.127.185:6443/healthz -w " [%{http_code}]\n" || echo "UNREACHABLE"
       - name: B nodes and pods
         run: |
-          K="kubectl --kubeconfig /tmp/b.yaml"
+          K="kubectl --request-timeout=20s --kubeconfig /tmp/b.yaml"
           echo "===== B NODES ====="; $K get nodes -o wide || true
           echo "===== B KEY PODS ====="; $K get pods -A -o wide | grep -E 'NAMESPACE|ops-oc|gateway|traefik' || true
       - name: go proxy health via port-forward
         run: |
-          K="kubectl --kubeconfig /tmp/b.yaml"
+          K="kubectl --request-timeout=20s --kubeconfig /tmp/b.yaml"
           for pair in opencode-go-policy:14002 opendesign-go-policy:14003; do
             svc=${pair%%:*}; port=${pair##*:}
             $K -n gateway port-forward svc/$svc $port:$port >/tmp/pf-$port.log 2>&1 &
@@ -49,15 +53,15 @@ jobs:
           done
       - name: B deploy key scope
         run: |
-          KB="kubectl --kubeconfig /tmp/bd.yaml"
+          KB="kubectl --request-timeout=20s --kubeconfig /tmp/bd.yaml"
           $KB auth whoami || true
           echo -n "ops-oc create deployment: "; $KB -n ops-oc auth can-i create deployment || true
           echo -n "kube-system create deployment: "; $KB -n kube-system auth can-i create deployment || true
       - name: B-held A keys
         run: |
-          KA="kubectl --kubeconfig /tmp/aa.yaml"
+          KA="kubectl --request-timeout=20s --kubeconfig /tmp/aa.yaml"
           echo "===== A via B-held ADMIN key ====="; $KA get nodes || true
-          KD2="kubectl --kubeconfig /tmp/ad.yaml"
+          KD2="kubectl --request-timeout=20s --kubeconfig /tmp/ad.yaml"
           echo "===== A via B-held DEPLOY key ====="; $KD2 auth whoami || true
           echo -n "A deploy omnara create deployment: "; $KD2 -n omnara auth can-i create deployment || true
           echo -n "A deploy kube-system create deployment: "; $KD2 -n kube-system auth can-i create deployment || true
