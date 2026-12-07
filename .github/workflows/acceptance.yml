@@ -1,0 +1,65 @@
+name: acceptance
+on:
+  workflow_dispatch:
+jobs:
+  accept:
+    runs-on: ubuntu-latest
+    env:
+      KR: ${{ secrets.KUBECONFIG_ADMIN_B64 }}
+      KD: ${{ secrets.KUBECONFIG_DEPLOY_B64 }}
+      AKA: ${{ secrets.A_KUBECONFIG_ADMIN_B64 }}
+      AKD: ${{ secrets.A_KUBECONFIG_DEPLOY_B64 }}
+    steps:
+      - name: install kubectl
+        run: |
+          curl -fsSLo kubectl "https://dl.k8s.io/release/v1.31.4/bin/linux/amd64/kubectl"
+          sudo install -m0755 kubectl /usr/local/bin/kubectl
+          kubectl version --client=true || true
+      - name: prep kubeconfigs (rewrite server to public EIP, insecure)
+        run: |
+          cat > /tmp/rewrite.py <<'PY'
+          import sys,yaml
+          p,server=sys.argv[1],sys.argv[2]
+          c=yaml.safe_load(open(p))
+          for cl in c['clusters']:
+              cl['cluster']['server']=server
+              cl['cluster'].pop('certificate-authority-data',None)
+              cl['cluster']['insecure-skip-tls-verify']=True
+          yaml.safe_dump(c,open(p,'w'))
+          PY
+          echo "$KR"  | base64 -d > /tmp/b.yaml;  python3 /tmp/rewrite.py /tmp/b.yaml  https://121.37.127.185:6443
+          echo "$KD"  | base64 -d > /tmp/bd.yaml; python3 /tmp/rewrite.py /tmp/bd.yaml https://121.37.127.185:6443
+          echo "$AKA" | base64 -d > /tmp/aa.yaml; python3 /tmp/rewrite.py /tmp/aa.yaml https://121.37.127.178:6443
+          echo "$AKD" | base64 -d > /tmp/ad.yaml; python3 /tmp/rewrite.py /tmp/ad.yaml https://121.37.127.178:6443
+      - name: B nodes and pods
+        run: |
+          K="kubectl --kubeconfig /tmp/b.yaml"
+          echo "===== B NODES ====="; $K get nodes -o wide || true
+          echo "===== B KEY PODS ====="; $K get pods -A -o wide | grep -E 'NAMESPACE|ops-oc|gateway|traefik' || true
+      - name: go proxy health via port-forward
+        run: |
+          K="kubectl --kubeconfig /tmp/b.yaml"
+          for pair in opencode-go-policy:14002 opendesign-go-policy:14003; do
+            svc=${pair%%:*}; port=${pair##*:}
+            $K -n gateway port-forward svc/$svc $port:$port >/tmp/pf-$port.log 2>&1 &
+            PF=$!; sleep 5
+            echo "--- $svc :$port /health/liveliness ---"
+            curl -s -m 6 "http://127.0.0.1:$port/health/liveliness" -w " [%{http_code}]\n" || echo "curl fail"
+            kill $PF 2>/dev/null || true
+          done
+      - name: B deploy key scope
+        run: |
+          KB="kubectl --kubeconfig /tmp/bd.yaml"
+          $KB auth whoami || true
+          echo -n "ops-oc create deployment: "; $KB -n ops-oc auth can-i create deployment || true
+          echo -n "kube-system create deployment: "; $KB -n kube-system auth can-i create deployment || true
+      - name: B-held A keys
+        run: |
+          KA="kubectl --kubeconfig /tmp/aa.yaml"
+          echo "===== A via B-held ADMIN key ====="; $KA get nodes || true
+          KD2="kubectl --kubeconfig /tmp/ad.yaml"
+          echo "===== A via B-held DEPLOY key ====="; $KD2 auth whoami || true
+          echo -n "A deploy omnara create deployment: "; $KD2 -n omnara auth can-i create deployment || true
+          echo -n "A deploy kube-system create deployment: "; $KD2 -n kube-system auth can-i create deployment || true
+      - name: public entry
+        run: curl -sk -m 10 https://ops-oc.xieyucheng.top -o /dev/null -w 'ops-oc=%{http_code}\n' || true
