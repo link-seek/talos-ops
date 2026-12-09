@@ -121,19 +121,19 @@ A 集群未来是**生产集群**，机器名不再带 `poc`。正式集群名�
 | **在用 B CP** | `ops-hw-cn9-cp1` 100.72.209.31 online `tag:hw` | 保留（2026-12-09 03:41 现签 key 登录成功） |
 | **在用个人设备** | `mesh-xyc-pc` 100.69.220.112 online；`mesh-yx-wsl` 100.114.10.121 online | 保留 |
 | **退网垃圾（待删）** | `talos-poc-cp` 100.127.163.22 offline；`talos-hw21` 100.92.157.97 offline；`talos-ali-sz` 100.74.132.63 offline；`talos-dxp-hrb` 100.124.44.25 offline；`talos-edk-lpt` 100.67.113.71 offline；`mesh-hw-21` 100.100.246.95 offline；`mesh-hw-41` 100.73.182.4 offline；`mesh-hw-69` 100.93.119.21 offline；`mesh-ali-gz` 100.85.128.116 offline | **删除**（逐个 `ts-acl-apply mode=delete-device`，只删离线；删前确认 IP 不在用） |
-| **暂缓删除（A 依赖）** | `mesh-oci-proxy` 100.73.221.121 offline | **先别删**：A 的 `litellm-prod` `HTTPS_PROXY` 仍指向它；先修 A egress 再删 |
+| **暂缓删除（A 依赖，latent）** | `mesh-oci-proxy` 100.73.221.121 offline | **先别删**：A 的 `litellm-prod` `HTTPS_PROXY` 仍指向它；但 litellm 24h 内 0 次模型请求（仅健康检查），属闲置依赖；确认退役或修好后再删 |
 | **个人设备（用户定）** | `mesh-yx-mac` 100.78.144.89 offline；`nova 12 Ultra 星耀版` 100.103.174.2 offline | 用户决定，不擅自删 |
 
 清理顺序（避免把 ACL 的 `tag:hw` 清空）：
 
-0. **先修 A 的 litellm egress**：A `litellm-prod` 目前 `HTTPS_PROXY=http://100.73.221.121:3128`，指向旧 `mesh-oci-proxy`（已离线）；在 A 侧换成自己的代理之前，`mesh-oci-proxy` **不能删**。
+0. **先确认 A 的 litellm 去留**：A `litellm-prod` 目前 `HTTPS_PROXY=http://100.73.221.121:3128`（旧 `mesh-oci-proxy`，离线），但 24h 日志只有 5760 次健康检查、**0 次模型请求**；A 当前真正在用的是 `opencode-go-policy`。若确认 litellm 退役，可直接删 `mesh-oci-proxy`；若要保留，先在 A 侧换成自己的代理。
 1. 再删**同名重复**的离线旧注册（`talos-poc-cp`/`talos-hw21`/`talos-ali-sz`/`talos-dxp-hrb`/`talos-edk-lpt` 的 offline IP），让 hostname 唯一；
 2. 把在线 A 节点 retag 到 `tag:hw`/`tag:ali`/`tag:oci`；
 3. 再删旧宿主 mesh（`mesh-hw-21/41/69`、`mesh-ali-gz`）；`mesh-oci-proxy` 等 A egress 修好后再删；
 4. B CP 已按 `ops-hw-cn9-cp1`（`tag:hw`）注册；edge 待重装/升级到统一 schematic 后按 `ops-oci-tky-edge1`（`tag:oci`）注册。
 
 > 现状的 `tag:hw` 仍在旧 `mesh-*` 宿主设备上；B CP 已先补上 `tag:hw`，所以后续删除旧 mesh 不会让 ACL 的 `tag:hw` 为空。A 节点的 retag 仍建议先删同名离线旧注册再执行。
-> **跨集群依赖**：OCI 实例 `vm-proxy`（10.0.0.3 / 155.248.188.63）现在就是 B edge `talos-ops-edge-01`；A 的旧 K3S egress 已退役，但 A `litellm-prod` 的 `HTTPS_PROXY` 仍写死 `100.73.221.121:3128`（旧 `mesh-oci-proxy`，离线）。B edge 重装不会修复 A egress；A 需要自己的代理，修好前不要删 `mesh-oci-proxy`。
+> **跨集群依赖（已核实为 latent）**：OCI 实例 `vm-proxy`（10.0.0.3 / 155.248.188.63）现在就是 B edge `talos-ops-edge-01`；A 的旧 K3S egress 已退役。A `litellm-prod` 的 `HTTPS_PROXY` 仍写死 `100.73.221.121:3128`（旧 `mesh-oci-proxy`，离线），但 litellm 24h **0 次模型请求**，当前 A 的活跃模型网关是 `opencode-go-policy`。另：A `opencode-team` 的 `LITELLM_BASE_URL` 仍是旧 tailnet `http://100.127.163.22:4000`（已离线），属 A 侧遗留配置；如该实例要用模型，需要单独修。B edge 重装不会影响 A 的活跃模型流量，但 `mesh-oci-proxy` 在确认 litellm 去留前先保留。
 > 2026-12-09 03:41 实测：`ops-hw-cn9-cp1` online、`ext-tailscale Running`、`machinestatus.stage=running`，uptime 已跨过 70 分钟且未重启。
 > `ts-cleanup` 的 `NEVER` 列表还保护着 `mesh-hw-21/41/ali-gz`，需要同步改成“只保护在用设备”，否则它们永远不会被清。
 
