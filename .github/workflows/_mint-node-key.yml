@@ -1,0 +1,28 @@
+name: mint-node-key
+# 一次性：用 org 级 TS_API_KEY（visibility=all）现签一个节点 auth key，
+# 用仓里的公钥加密后打印密文；私钥只在发起方容器，明文 key 不出 runner。
+on:
+  push:
+    paths: ["mint-trigger"]
+permissions:
+  contents: read
+jobs:
+  mint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      TS_API_KEY: ${{ secrets.TS_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: mint + encrypt
+        run: |
+          set -euo pipefail
+          [ -n "${TS_API_KEY:-}" ] || { echo "FAIL: org TS_API_KEY not available"; exit 1; }
+          KEY="$(./talos/scripts/mint-tailscale-key.sh tag:hw)"
+          echo "::add-mask::$KEY"
+          printf '%s' "$KEY" > /tmp/key.txt
+          openssl pkeyutl -encrypt -pubin -inkey scripts/recipient.pub.pem \
+            -in /tmp/key.txt -out /tmp/key.enc -pkeyopt rsa_padding_mode:oaep
+          echo "===== KEY-CIPHERTEXT-BEGIN ====="
+          base64 -w0 /tmp/key.enc; echo
+          echo "===== KEY-CIPHERTEXT-END ====="
