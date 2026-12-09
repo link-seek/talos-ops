@@ -2,19 +2,24 @@ version_file: talos/version
 nodes:
 - name: talos-ops-cp-01
   role: controlplane
+  cloud: huawei
   arch: amd64
   address: 192.168.1.69
   public_ip: 121.37.127.185
   install_disk: /dev/vda
-  tailscale_hostname: talos-ops-cp-01
+  # 统一命名：<短集群名>-<云>-<区域>-<角色><序号>；K8s hostname 下次重建再对齐
+  tailscale_hostname: ops-hw-cn9-cp1
+  tailscale_tag: tag:hw
   node_cidr: 192.168.1.0/24
   cluster_endpoint: https://192.168.1.69:6443
 - name: talos-ops-edge-01
   role: worker
+  cloud: oci
   arch: amd64
   address: 10.0.0.3
   public_ip: 155.248.188.63
   install_disk: /dev/sda
-  tailscale_hostname: talos-ops-edge-01
+  tailscale_hostname: ops-oci-tky-edge1
+  tailscale_tag: tag:oci
   node_cidr: 10.0.0.0/24
   cluster_endpoint: https://192.168.1.69:6443

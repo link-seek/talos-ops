@@ -1,0 +1,11 @@
+# 跨云机器网络：Tailscale 作为统一运维面（KubeSpan 仍是 K8s 数据面）。
+# TS_AUTHKEY 由 CI 用 org TS_API_KEY 现签注入，不落仓；TS_HOSTNAME 由 gen-configs.sh 按节点注入。
+# 只要这个 document 存在，ext-tailscale 就会启动，startAllServices 才能完成（否则 70m BootTimeout 重启）。
+apiVersion: v1alpha1
+kind: ExtensionServiceConfig
+name: tailscale
+environment:
+  - TS_AUTHKEY=${TS_AUTHKEY}
+  - TS_HOSTNAME=${TS_HOSTNAME}
+  - TS_AUTH_ONCE=true
+  - TS_EXTRA_ARGS=--accept-dns=false
