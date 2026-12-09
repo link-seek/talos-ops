@@ -94,6 +94,21 @@
 
 结论：**Tailscale 保留且两台都装**，它只承载“机器网络”，不替代 KubeSpan 数据面；KubeSpan 也不替代 Tailscale 的跨云运维可达性。
 
+### 3.2 Tailscale 命名（沿用 `docs/tailnet-naming.md` / `docs/node-naming.md`）
+
+规范：`<云>-<区域>-<角色><序号>`；B 集群加 `lb-` 前缀。**名字里必须能看出区域和服务商**：
+
+| 节点 | 实际位置 | tailnet 名 | 标签 |
+|---|---|---|---|
+| B CP | 华为 cn-north-9（hw69，192.168.1.69） | `lb-hw-cn9-cp1` | `tag:lifeboat` |
+| B edge | OCI ap-tokyo-1（vm-proxy，10.0.0.3） | `lb-oci-tky-edge1` | `tag:lifeboat` |
+
+- `TS_HOSTNAME` 从 `talos/nodes.yaml` 的 `tailscale_hostname` 注入，禁止两台同名。
+- **一台机器一个设备**：重装/清 state 会产生新设备，必须删旧设备；改名救不了重复设备。
+- `TS_AUTH_ONCE=true` 是稳态（有 state 不重复登录）；**改 `TS_HOSTNAME`/首次注册时**临时用 `TS_AUTH_ONCE=false` + 现签 key，`restart ext-tailscale` 让新名字生效，改完回到 `true`。
+- `mesh-hw-69` 是**旧宿主 mesh**设备（不是 Talos 扩展），已离线；新的 Talos 扩展设备是 `lb-hw-cn9-cp1`，不要混。
+- 旧的 `vm-proxy` / `mesh-oci-proxy` 设备同理，edge 升级到 tailscale schematic 后新设备是 `lb-oci-tky-edge1`。
+
 ---
 
 ## 4. 仓库结构（建议）
@@ -184,7 +199,7 @@ talosctl gen config talos-ops https://192.168.1.69:6443 \
 - `talosctl` 版本必须与 `talos/version` 一致；`talosctl version --client` 进 CI 断言。
 - `machine.install.image` 必须等于 `factory.talos.dev/metal-installer/<schematic-id>:<version>`；否则升级会静默丢扩展（A 仓 `docs/talos-codify.md` 已踩过）。
 - `schematic.yaml` 内容哈希必须等于 `schematic-id`；CI 用 `curl -X POST https://factory.talos.dev/schematics` 或本地哈希校验。
-- `TS_AUTHKEY` / `TS_HOSTNAME` 只从 GitHub Environment Secret 或 SOPS 注入；不写进仓、不写进日志。
+- `TS_API_KEY` 只存 GitHub Environment Secret；`TS_AUTHKEY` 在 apply/rebuild 时**现签**，不落仓；`TS_HOSTNAME` 来自 `nodes.yaml`。
 
 **启动可完成性断言（`check-config.py`）**：
 1. 每台节点有且仅有一个 `HostnameConfig`、`KubeNodeConfig`、`ResolverConfig`、`KubeSpanConfig`。
@@ -202,17 +217,35 @@ apiVersion: v1alpha1
 kind: ExtensionServiceConfig
 name: tailscale
 environment:
-  - TS_AUTHKEY=${TS_AUTHKEY}       # 从 SOPS/Environment 注入，可复用、可轮换
-  - TS_HOSTNAME=${TS_HOSTNAME}     # 来自 nodes.yaml，如 talos-ops-cp-01
-  - TS_AUTH_ONCE=false             # 每次启动都确保登录；失效能重试
+  - TS_AUTHKEY=${TS_AUTHKEY}       # CI 现签，短有效期（如 1h）；首次登录用
+  - TS_HOSTNAME=${TS_HOSTNAME}     # 来自 nodes.yaml，如 lb-hw-cn9-cp1
+  - TS_AUTH_ONCE=true              # 有 state 时不再登录；重建时现签新 key
   - TS_EXTRA_ARGS=--accept-dns=false
   - TS_STATE_DIR=/var/lib/tailscale # 持久状态，重启不重新登录
 ```
 
 要点：
 - **只要这个 document 存在，`ext-tailscale` 就会启动**，`startAllServices` 能完成，70 分钟 BootTimeout 不再触发；auth 是否成功是第二个独立问题。
-- `TS_AUTHKEY` 失效/过期时，`talos-verify` 要报“机器网络未登录”，但不应再导致整机重启。
+- `TS_AUTHKEY` 失效/过期时：已有 `TS_STATE_DIR` 的设备不受影响；重建/state 丢失时由 `talos-rebuild` 用 org `TS_API_KEY` 重新现签。`talos-verify` 报“机器网络未登录”，但不应再导致整机重启。
 - 每台节点的 `TS_HOSTNAME` 必须来自 `nodes.yaml`，禁止两台同名设备（Tailscale 的“一机一设备”铁律）。
+
+**CI 现签 auth key（不落仓）**：
+
+```bash
+KEY="$(curl -sS -m 30 -X POST https://api.tailscale.com/api/v2/tailnet/-/keys \
+  -H "Authorization: Bearer $(printf '%s' "$TS_API_KEY" | tr -d '\r\n ')" \
+  -H 'Content-Type: application/json' \
+  -d '{"capabilities":{"devices":{"create":{"reusable":true,"ephemeral":false,"preauthorized":true,"tags":["tag:lifeboat"]}}},"expirySeconds":3600}' \
+  | python3 -c 'import json,sys;print(json.load(sys.stdin).get("key",""))')"
+[ -n "$KEY" ] || { echo "FAIL: mint tailscale key"; exit 1; }
+echo "::add-mask::$KEY"
+export TS_AUTHKEY="$KEY"
+./talos/scripts/gen-configs.sh
+```
+
+- `reusable:true` 允许一次 key 在有效期内注册多台；`ephemeral:false` 让节点设备持久；`preauthorized:true` 免管理员批准；`tags:["tag:lifeboat"]` 进 B 的 ACL。
+- key 有效期 1h，只用于首次登录/重建；设备登录后靠 `TS_STATE_DIR` 持久状态，不在每次重启重新签。
+- `TS_API_KEY` 只放 `nodes-prod` environment；日志里只出现 masked 后的 key，rendered config 用完即删。
 
 ---
 
@@ -248,7 +281,8 @@ environment:
 | `TALOS_READER_CONFIG_B64` | GitHub Secret | 诊断/verify/stats | `os:reader`，只读 |
 | `KUBECONFIG_ADMIN_B64` | GitHub Environment Secret | bootstrap/Flux/break-glass | 只在闸门 Job |
 | `KUBECONFIG_DEPLOY_B64` | K8s Secret（由 Environment 注入） | ops-oc 日常本 ns 写 + 全局读 | 挂 `/root/.kube/config`，非 admin |
-| `TS_AUTHKEY`（必需） | GitHub Environment Secret / SOPS | tailscale 登录（跨云机器网络） | 可复用/可轮换；不进日志 |
+| `TS_API_KEY`（org Tailscale API token） | GitHub Environment Secret（`nodes-prod`） | apply/rebuild 时现签 device auth key | 只在闸门 Job；不落仓、不打印 |
+| `TS_AUTHKEY`（现签） | 只在 CI 内存/rendered config | 首次登录/重建 | 短有效期（1h）；masked；用完即弃 |
 | 云 AK/SK | GitHub Secrets | Terraform/ECS/OCI | 最小权限；优先 OIDC（若云支持） |
 | 应用 Secret | Infisical/External Secrets | ops-oc/gateway 运行时 | 不进 git；不写日志 |
 
@@ -443,8 +477,9 @@ environment:
 - 同时把该 patch 进仓 + PR（避免下次重建再犯）。
 
 ### Phase 1：Talos 声明式管线（1–2 天）
-- 补 `talos/patches/extension-tailscale.yaml`（**保留 tailscale**，补全 `TS_AUTHKEY`/`TS_HOSTNAME`/`TS_AUTH_ONCE=false`/`TS_EXTRA_ARGS`）。
+- 补 `talos/patches/extension-tailscale.yaml`（**保留 tailscale**，补全 `TS_HOSTNAME`/`TS_AUTH_ONCE=true`/`TS_EXTRA_ARGS`；`TS_AUTHKEY` 由 CI 现签）。
 - 把 edge 从 vanilla 升级到与 CP 同一 tailscale schematic（`build-oci-amd64` 的 `SCHEMATIC` 改为 `$(cat talos/schematic-id)`）。
+- 把 `talos/nodes.yaml` 的 `tailscale_hostname` 改成规范名：`lb-hw-cn9-cp1` / `lb-oci-tky-edge1`；升级后删掉旧 `mesh-*` / `vm-proxy` 残留设备。
 - 加 `secrets.sops.yaml` + `.sops.yaml` + `SOPS_AGE_KEY`。
 - 改 `gen-configs.sh` 为 A 仓模式（输入生成、validate、不改现网）。
 - 加 `talos-config-check`、`talos-plan`、`talos-apply`、`talos-verify`。
@@ -469,7 +504,7 @@ environment:
 ## 17. 验收标准
 
 - `talos-verify` 连续 7 天：0 drift、`stage=running`、所有节点 Ready、KubeSpan up、etcd 健康。
-- **跨云机器网络**：CP 和 edge 都在 tailnet 在线；`ext-tailscale` `Running`、`BackendState=Running`；A/B 节点可经 tailnet 互达。
+- **跨云机器网络**：CP 和 edge 都在 tailnet 在线，名字为 `lb-hw-cn9-cp1` / `lb-oci-tky-edge1`；`ext-tailscale` `Running`、`BackendState=Running`；A/B 节点可经 tailnet 互达。
 - CP 连续 7 天无 70 分钟重启；`dashboard.log` 不再出现 70m28s 周期。
 - ops-oc 连续 7 天 `RESTARTS` 不增长（计划内除外）；容器内 `kubectl auth can-i list nodes` = yes（app-deploy 生效）。
 - 单 CP 明确非 HA：RTO ≤ 30m、RPO ≤ 1h；季度重建演练通过。
