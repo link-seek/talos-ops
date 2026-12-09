@@ -40,7 +40,7 @@
 | edge | 使用 vanilla schematic，无 tailscale | **跨云机器网络缺一半**；必须换到与 CP 同一 tailscale schematic（这是 Phase 1 的硬项） |
 | 文档 | README 写 edge `10.0.0.4 / 168.110.36.240`，`nodes.yaml` 是 `10.0.0.3 / 155.248.188.63` | 文档与声明不一致 |
 | 节点补丁 | `patches/nodes/talos-ops-cp-01.yaml` 写 `192.168.0.0/24 / cn-north-4`，实际 `192.168.1.0/24 / cn-north-9` | 未被 `gen-configs.sh` 使用，但留在仓里易误用 |
-| 密钥 | B 仓有 admin/deploy kubeconfig，但无 `SOPS_AGE_KEY`、无 `TALOS_SECRETS_B64`、无 `TS_API_KEY`、无 `TALOS_READER_CONFIG_B64` | 声明式管线跑不起来 |
+| 密钥 | B 仓有 admin/deploy kubeconfig；org `TS_API_KEY`（visibility=all）已可用；仍缺 `SOPS_AGE_KEY`、`TALOS_SECRETS_B64`、`TALOS_READER_CONFIG_B64` | 声明式管线仍缺 Talos secrets/reader |
 | 备份 | 无 etcd 快照 CronJob、无恢复演练 | 单 CP 无异地恢复证据 |
 | 准入 | 无 Flux/Kyverno/策略门 | 工作负载无统一基线 |
 
@@ -113,11 +113,12 @@ A 集群未来是**生产集群**，机器名不再带 `poc`。正式集群名�
 
 ### 3.3 tailnet 盘点（2026-12-09，`ts-acl-apply verify` + `ts-cleanup` dry-run）
 
-当前 20 台设备，分三类：
+当前 21 台设备，分四类：
 
 | 类别 | 设备（IP / 状态 / tag） | 动作 |
 |---|---|---|
 | **在用 A 节点** | `talos-poc-cp` 100.103.138.13 online `tag:oci`；`talos-hw21` 100.87.204.63 online `tag:oci`；`talos-poc-worker` 100.99.14.109 online `tag:oci`；`talos-ali-sz` 100.126.150.106 online `tag:oci`；`talos-dxp-hrb` 100.71.71.93 online `tag:oci`；`talos-edk-lpt` 100.78.139.91 online `tag:oci` | **保留；修正 tag**：`talos-poc-cp`/`talos-hw21` → `tag:hw`；`talos-ali-sz` → `tag:ali`；其余保持 `tag:oci` |
+| **在用 B CP** | `ops-hw-cn9-cp1` 100.72.209.31 online `tag:hw` | 保留（2026-12-09 03:41 现签 key 登录成功） |
 | **在用个人设备** | `mesh-xyc-pc` 100.69.220.112 online；`mesh-yx-wsl` 100.114.10.121 online | 保留 |
 | **退网垃圾（待删）** | `talos-poc-cp` 100.127.163.22 offline；`talos-hw21` 100.92.157.97 offline；`talos-ali-sz` 100.74.132.63 offline；`talos-dxp-hrb` 100.124.44.25 offline；`talos-edk-lpt` 100.67.113.71 offline；`mesh-hw-21` 100.100.246.95 offline；`mesh-hw-41` 100.73.182.4 offline；`mesh-hw-69` 100.93.119.21 offline；`mesh-ali-gz` 100.85.128.116 offline；`mesh-oci-proxy` 100.73.221.121 offline | **删除**（逐个 `ts-acl-apply mode=delete-device`，只删离线；删前确认 IP 不在用） |
 | **个人设备（用户定）** | `mesh-yx-mac` 100.78.144.89 offline；`nova 12 Ultra 星耀版` 100.103.174.2 offline | 用户决定，不擅自删 |
@@ -127,9 +128,10 @@ A 集群未来是**生产集群**，机器名不再带 `poc`。正式集群名�
 1. 先删**同名重复**的离线旧注册（`talos-poc-cp`/`talos-hw21`/`talos-ali-sz`/`talos-dxp-hrb`/`talos-edk-lpt` 的 offline IP），让 hostname 唯一；
 2. 把在线 A 节点 retag 到 `tag:hw`/`tag:ali`/`tag:oci`；
 3. 再删旧宿主 mesh（`mesh-hw-21/41/69`、`mesh-ali-gz`、`mesh-oci-proxy`）；
-4. B 节点注册后按 `ops-hw-cn9-cp1`（`tag:hw`）/`ops-oci-tky-edge1`（`tag:oci`）落 tag。
+4. B CP 已按 `ops-hw-cn9-cp1`（`tag:hw`）注册；edge 待重装/升级到统一 schematic 后按 `ops-oci-tky-edge1`（`tag:oci`）注册。
 
-> 现状的 `tag:hw` 全在旧 `mesh-*` 宿主设备上；如果先删它们再 retag，ACL 的 `tag:hw` 会暂时为空，所以顺序不能反。
+> 现状的 `tag:hw` 仍在旧 `mesh-*` 宿主设备上；B CP 已先补上 `tag:hw`，所以后续删除旧 mesh 不会让 ACL 的 `tag:hw` 为空。A 节点的 retag 仍建议先删同名离线旧注册再执行。
+> 2026-12-09 03:41 实测：`ops-hw-cn9-cp1` online、`ext-tailscale Running`、`machinestatus.stage=running`，uptime 已跨过 70 分钟且未重启。
 > `ts-cleanup` 的 `NEVER` 列表还保护着 `mesh-hw-21/41/ali-gz`，需要同步改成“只保护在用设备”，否则它们永远不会被清。
 
 ---
@@ -222,7 +224,7 @@ talosctl gen config talos-ops https://192.168.1.69:6443 \
 - `talosctl` 版本必须与 `talos/version` 一致；`talosctl version --client` 进 CI 断言。
 - `machine.install.image` 必须等于 `factory.talos.dev/metal-installer/<schematic-id>:<version>`；否则升级会静默丢扩展（A 仓 `docs/talos-codify.md` 已踩过）。
 - `schematic.yaml` 内容哈希必须等于 `schematic-id`；CI 用 `curl -X POST https://factory.talos.dev/schematics` 或本地哈希校验。
-- `TS_API_KEY` 只存 GitHub Environment Secret；`TS_AUTHKEY` 在 apply/rebuild 时**现签**，不落仓；`TS_HOSTNAME` 来自 `nodes.yaml`。
+- `TS_API_KEY` 是 **org 级 secret（visibility=all）**，B 仓可直接用，**不需要复制**；`TS_AUTHKEY` 在 apply/rebuild 时**现签**，不落仓；`TS_HOSTNAME` 来自 `nodes.yaml`。
 
 **启动可完成性断言（`check-config.py`）**：
 1. 每台节点有且仅有一个 `HostnameConfig`、`KubeNodeConfig`、`ResolverConfig`、`KubeSpanConfig`。
@@ -268,7 +270,7 @@ export TS_AUTHKEY="$KEY"
 
 - `reusable:true` 允许一次 key 在有效期内注册多台；`ephemeral:false` 让节点设备持久；`preauthorized:true` 免管理员批准；`tags` 按节点服务商选 `tag:hw`（华为）或 `tag:oci`（OCI），**没有 `tag:lifeboat` 这类功能 tag**。
 - key 有效期 1h，只用于首次登录/重建；设备登录后靠 `TS_STATE_DIR` 持久状态，不在每次重启重新签。
-- `TS_API_KEY` 只放 `nodes-prod` environment；日志里只出现 masked 后的 key，rendered config 用完即删。
+- `TS_API_KEY` 是 org secret（all），B 仓直接用；apply/rebuild job 仍走 `nodes-prod` environment 人工闸门。日志里只出现 masked 后的 key，rendered config 用完即删。
 
 ---
 
@@ -304,7 +306,7 @@ export TS_AUTHKEY="$KEY"
 | `TALOS_READER_CONFIG_B64` | GitHub Secret | 诊断/verify/stats | `os:reader`，只读 |
 | `KUBECONFIG_ADMIN_B64` | GitHub Environment Secret | bootstrap/Flux/break-glass | 只在闸门 Job |
 | `KUBECONFIG_DEPLOY_B64` | K8s Secret（由 Environment 注入） | ops-oc 日常本 ns 写 + 全局读 | 挂 `/root/.kube/config`，非 admin |
-| `TS_API_KEY`（org Tailscale API token） | GitHub Environment Secret（`nodes-prod`） | apply/rebuild 时现签 device auth key | 只在闸门 Job；不落仓、不打印 |
+| `TS_API_KEY`（org Tailscale API token） | GitHub **org** secret（visibility=all） | apply/rebuild 时现签 device auth key | B 仓直接用，无需复制；只在闸门 Job 使用，不打印 |
 | `TS_AUTHKEY`（现签） | 只在 CI 内存/rendered config | 首次登录/重建 | 短有效期（1h）；masked；用完即弃 |
 | 云 AK/SK | GitHub Secrets | Terraform/ECS/OCI | 最小权限；优先 OIDC（若云支持） |
 | 应用 Secret | Infisical/External Secrets | ops-oc/gateway 运行时 | 不进 git；不写日志 |
@@ -506,7 +508,7 @@ export TS_AUTHKEY="$KEY"
 - 加 `secrets.sops.yaml` + `.sops.yaml` + `SOPS_AGE_KEY`。
 - 改 `gen-configs.sh` 为 A 仓模式（输入生成、validate、不改现网）。
 - 加 `talos-config-check`、`talos-plan`、`talos-apply`、`talos-verify`。
-- 建 `nodes-prod` environment（reviewers）+ secrets（`TALOSCONFIG_B64`/`TALOS_READER_CONFIG_B64`/`TS_API_KEY`）。
+- 建 `nodes-prod` environment（reviewers）+ secrets（`TALOSCONFIG_B64`/`TALOS_READER_CONFIG_B64`）；`TS_API_KEY` 用 org 级 secret（all），无需复制。
 - 用 `talos-verify` 把当前 CP/edge 收敛到 0 drift。
 
 ### Phase 2：Flux 与应用真值（2–3 天）
