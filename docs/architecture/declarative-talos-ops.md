@@ -89,7 +89,7 @@
 | 平面 | 承载 | 端点 | 依赖 |
 |---|---|---|---|
 | **KubeSpan** | K8s 节点间 Pod/Service 数据面 | 华为 `121.37.127.185:51820` ↔ OCI `155.248.188.63:51820`（公网 UDP） | Talos 内置，**不依赖 Tailscale** |
-| **Tailscale** | 统一机器/运维网络（CP、edge、A/B、你的终端） | 每节点 tailnet IP；`tag:lifeboat`；`--accept-dns=false` | `ext-tailscale` + `ExtensionServiceConfig` + 可复用 auth key |
+| **Tailscale** | 统一机器/运维网络（CP、edge、A/B、你的终端） | 每节点 tailnet IP；`tag:hw`/`tag:oci`（按服务商）；`--accept-dns=false` | `ext-tailscale` + `ExtensionServiceConfig` + 现签 auth key |
 | **Cloudflare Tunnel** | `ops-oc.xieyucheng.top` HTTP 入口 | edge Traefik → ops-oc Service | 独立于 CP API（但 ops-oc Pod 在 CP 上） |
 
 结论：**Tailscale 保留且两台都装**，它只承载“机器网络”，不替代 KubeSpan 数据面；KubeSpan 也不替代 Tailscale 的跨云运维可达性。
@@ -100,14 +100,35 @@
 
 | 节点 | 实际位置 | tailnet 名 | 标签 |
 |---|---|---|---|
-| B CP | 华为 cn-north-9（hw69，192.168.1.69） | `lb-hw-cn9-cp1` | `tag:lifeboat` |
-| B edge | OCI ap-tokyo-1（vm-proxy，10.0.0.3） | `lb-oci-tky-edge1` | `tag:lifeboat` |
+| B CP | 华为 cn-north-9（hw69，192.168.1.69） | `lb-hw-cn9-cp1` | `tag:hw` |
+| B edge | OCI ap-tokyo-1（vm-proxy，10.0.0.3） | `lb-oci-tky-edge1` | `tag:oci` |
 
 - `TS_HOSTNAME` 从 `talos/nodes.yaml` 的 `tailscale_hostname` 注入，禁止两台同名。
 - **一台机器一个设备**：重装/清 state 会产生新设备，必须删旧设备；改名救不了重复设备。
 - `TS_AUTH_ONCE=true` 是稳态（有 state 不重复登录）；**改 `TS_HOSTNAME`/首次注册时**临时用 `TS_AUTH_ONCE=false` + 现签 key，`restart ext-tailscale` 让新名字生效，改完回到 `true`。
 - `mesh-hw-69` 是**旧宿主 mesh**设备（不是 Talos 扩展），已离线；新的 Talos 扩展设备是 `lb-hw-cn9-cp1`，不要混。
 - 旧的 `vm-proxy` / `mesh-oci-proxy` 设备同理，edge 升级到 tailscale schematic 后新设备是 `lb-oci-tky-edge1`。
+
+### 3.3 tailnet 盘点（2026-12-09，`ts-acl-apply verify` + `ts-cleanup` dry-run）
+
+当前 20 台设备，分三类：
+
+| 类别 | 设备（IP / 状态 / tag） | 动作 |
+|---|---|---|
+| **在用 A 节点** | `talos-poc-cp` 100.103.138.13 online `tag:oci`；`talos-hw21` 100.87.204.63 online `tag:oci`；`talos-poc-worker` 100.99.14.109 online `tag:oci`；`talos-ali-sz` 100.126.150.106 online `tag:oci`；`talos-dxp-hrb` 100.71.71.93 online `tag:oci`；`talos-edk-lpt` 100.78.139.91 online `tag:oci` | **保留；修正 tag**：`talos-poc-cp`/`talos-hw21` → `tag:hw`；`talos-ali-sz` → `tag:ali`；其余保持 `tag:oci` |
+| **在用个人设备** | `mesh-xyc-pc` 100.69.220.112 online；`mesh-yx-wsl` 100.114.10.121 online | 保留 |
+| **退网垃圾（待删）** | `talos-poc-cp` 100.127.163.22 offline；`talos-hw21` 100.92.157.97 offline；`talos-ali-sz` 100.74.132.63 offline；`talos-dxp-hrb` 100.124.44.25 offline；`talos-edk-lpt` 100.67.113.71 offline；`mesh-hw-21` 100.100.246.95 offline；`mesh-hw-41` 100.73.182.4 offline；`mesh-hw-69` 100.93.119.21 offline；`mesh-ali-gz` 100.85.128.116 offline；`mesh-oci-proxy` 100.73.221.121 offline | **删除**（逐个 `ts-acl-apply mode=delete-device`，只删离线；删前确认 IP 不在用） |
+| **个人设备（用户定）** | `mesh-yx-mac` 100.78.144.89 offline；`nova 12 Ultra 星耀版` 100.103.174.2 offline | 用户决定，不擅自删 |
+
+清理顺序（避免把 ACL 的 `tag:hw` 清空）：
+
+1. 先删**同名重复**的离线旧注册（`talos-poc-cp`/`talos-hw21`/`talos-ali-sz`/`talos-dxp-hrb`/`talos-edk-lpt` 的 offline IP），让 hostname 唯一；
+2. 把在线 A 节点 retag 到 `tag:hw`/`tag:ali`/`tag:oci`；
+3. 再删旧宿主 mesh（`mesh-hw-21/41/69`、`mesh-ali-gz`、`mesh-oci-proxy`）；
+4. B 节点注册后按 `lb-hw-cn9-cp1`（`tag:hw`）/`lb-oci-tky-edge1`（`tag:oci`）落 tag。
+
+> 现状的 `tag:hw` 全在旧 `mesh-*` 宿主设备上；如果先删它们再 retag，ACL 的 `tag:hw` 会暂时为空，所以顺序不能反。
+> `ts-cleanup` 的 `NEVER` 列表还保护着 `mesh-hw-21/41/ali-gz`，需要同步改成“只保护在用设备”，否则它们永远不会被清。
 
 ---
 
@@ -235,7 +256,7 @@ environment:
 KEY="$(curl -sS -m 30 -X POST https://api.tailscale.com/api/v2/tailnet/-/keys \
   -H "Authorization: Bearer $(printf '%s' "$TS_API_KEY" | tr -d '\r\n ')" \
   -H 'Content-Type: application/json' \
-  -d '{"capabilities":{"devices":{"create":{"reusable":true,"ephemeral":false,"preauthorized":true,"tags":["tag:lifeboat"]}}},"expirySeconds":3600}' \
+  -d '{"capabilities":{"devices":{"create":{"reusable":true,"ephemeral":false,"preauthorized":true,"tags":["tag:hw"]}}},"expirySeconds":3600}' \
   | python3 -c 'import json,sys;print(json.load(sys.stdin).get("key",""))')"
 [ -n "$KEY" ] || { echo "FAIL: mint tailscale key"; exit 1; }
 echo "::add-mask::$KEY"
@@ -243,7 +264,7 @@ export TS_AUTHKEY="$KEY"
 ./talos/scripts/gen-configs.sh
 ```
 
-- `reusable:true` 允许一次 key 在有效期内注册多台；`ephemeral:false` 让节点设备持久；`preauthorized:true` 免管理员批准；`tags:["tag:lifeboat"]` 进 B 的 ACL。
+- `reusable:true` 允许一次 key 在有效期内注册多台；`ephemeral:false` 让节点设备持久；`preauthorized:true` 免管理员批准；`tags` 按节点服务商选 `tag:hw`（华为）或 `tag:oci`（OCI），**没有 `tag:lifeboat` 这类功能 tag**。
 - key 有效期 1h，只用于首次登录/重建；设备登录后靠 `TS_STATE_DIR` 持久状态，不在每次重启重新签。
 - `TS_API_KEY` 只放 `nodes-prod` environment；日志里只出现 masked 后的 key，rendered config 用完即删。
 
