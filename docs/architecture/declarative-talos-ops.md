@@ -103,7 +103,7 @@
 | B CP | 华为 cn-north-9（hw69，192.168.1.69） | `talos-ops-hw-cn9-cp1` | `tag:hw` |
 | B edge | OCI ap-tokyo-1（vm-proxy，10.0.0.3） | `talos-ops-oci-tky-edge1` | `tag:oci` |
 
-A 集群的未来格式同理：`talos-poc-hw-cn9-cp1` / `talos-poc-oci-tky-wk1`。但 A 已经在跑，现有节点保留旧名，先加 `ops.link-seek/display-name` 注解，等重建/维护窗口再改，避免 etcd member/Longhorn 对象牵连。
+A 集群未来是**生产集群**，机器名不再带 `poc`。建议正式集群名用 `talos-prod`，则格式是 `talos-prod-hw-cn9-cp1` / `talos-prod-oci-tky-wk1`；如果嫌长，用 `prod-hw-cn9-cp1` 也可以，但不要再用 `talos-poc` 作为机器名前缀。`talos-poc` 只是历史仓名。A 已经在跑，现有节点保留旧名，先加 `ops.link-seek/display-name` 注解，等重建/维护窗口再改，避免 etcd member/Longhorn 对象牵连。
 
 - `TS_HOSTNAME` 从 `talos/nodes.yaml` 的 `tailscale_hostname` 注入，禁止两台同名。
 - **一台机器一个设备**：重装/清 state 会产生新设备，必须删旧设备；改名救不了重复设备。
