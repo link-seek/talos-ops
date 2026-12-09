@@ -1,0 +1,35 @@
+name: seed-a-creds
+# 把 A 集群（prod）的 admin 凭证同步进 ops 集群的 Secret，供 ops-oc break-glass 使用。
+on:
+  workflow_dispatch:
+permissions: {contents: read}
+concurrency: {group: seed-a-creds, cancel-in-progress: false}
+jobs:
+  seed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: install kubectl
+        run: |
+          curl -fsSL -o /usr/local/bin/kubectl "https://dl.k8s.io/release/v1.37.3/bin/linux/amd64/kubectl" || \
+          curl -fsSL -o /usr/local/bin/kubectl "https://dl.k8s.io/release/stable/bin/linux/amd64/kubectl"
+          chmod +x /usr/local/bin/kubectl
+          kubectl version --client
+      - name: write A creds into ops cluster
+        env:
+          OPS_KC_B64: ${{ secrets.KUBECONFIG_ADMIN_B64 }}
+          A_KC_B64: ${{ secrets.A_KUBECONFIG_ADMIN_B64 }}
+          A_TC_B64: ${{ secrets.A_TALOSCONFIG_ADMIN_B64 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          echo "$OPS_KC_B64" | base64 -d > /tmp/ops.kc
+          echo "$A_KC_B64"  | base64 -d > /tmp/a.kc
+          echo "$A_TC_B64"  | base64 -d > /tmp/a.tc
+          export KUBECONFIG=/tmp/ops.kc
+          kubectl -n ops-oc create secret generic ops-oc-a-creds \
+            --from-file=kubeconfig=/tmp/a.kc \
+            --from-file=talosconfig=/tmp/a.tc \
+            --dry-run=client -o yaml | kubectl apply -f -
+          kubectl -n ops-oc get secret ops-oc-a-creds -o jsonpath='{.data}' \
+            | python3 -c "import json,sys;d=json.load(sys.stdin);print({k:len(v) for k,v in d.items()})"
