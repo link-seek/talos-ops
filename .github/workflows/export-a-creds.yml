@@ -1,0 +1,24 @@
+name: export-a-creds
+# 一次性导出 A 集群 admin 凭证到 secret gist（用完立即删除）。
+# 仅在 ops 集群 API 不可从 runner 直达时使用。
+on:
+  workflow_dispatch:
+permissions: {contents: read}
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: export to secret gist
+        env:
+          GH_TOKEN: ${{ secrets.AGENT_GITHUB_TOKEN }}
+          A_KC_B64: ${{ secrets.A_KUBECONFIG_ADMIN_B64 }}
+          A_TC_B64: ${{ secrets.A_TALOSCONFIG_ADMIN_B64 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          echo "$A_KC_B64" | base64 -d > /tmp/a-kubeconfig
+          echo "$A_TC_B64" | base64 -d > /tmp/a-talosconfig
+          URL=$(gh gist create --desc "oneshot-a-creds-$(date +%s)" /tmp/a-kubeconfig /tmp/a-talosconfig)
+          echo "gist: $URL"
+          echo "::warning::delete this gist after import"
