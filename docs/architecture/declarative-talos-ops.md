@@ -12,7 +12,8 @@
 2. B 仓现在**不是声明式**：`clusters/ops` 只有 README，没有 Flux；`apps/` 是手工 `kubectl apply`；`talos/patches` 缺 tailscale 配置；`gen-configs.sh` 不可在 CI 跑（缺 secrets 输入）；没有 `talos-config-check/apply/verify/upgrade/rebuild` 流水线。
 3. 推荐方案：**CI 驱动的 `talosctl` 声明式管线 + Flux OCI GitOps**（沿用 A 仓已验证的模式），不引入 Omni/CAPI 作为 B 的依赖。
 4. 配置生成遵循社区最佳实践：**只存输入（version、schematic、secrets bundle、patches、nodes），不存生成的 machine config**；每次 CI 现生成、现校验、现 dry-run。
-5. 立即动作（Phase 0）：给 CP 补一个最小 `ExtensionServiceConfig`（`--mode=no-reboot`），先止血；随后按本方案把补丁、渲染链、CI 门禁和 Flux 全部落仓。
+5. **B 是跨云（华为 cn-north-9 CP + OCI ap-tokyo-1 edge）**：KubeSpan 走公网数据面，**Tailscale 保留并统一两台节点**，用于机器/运维网络；edge 也必须换到带 tailscale 的 schematic，不能停留在 vanilla。
+6. 立即动作（Phase 0）：给 CP 补一个最小 `ExtensionServiceConfig`（`--mode=no-reboot`），先止血；随后按本方案把补丁、渲染链、CI 门禁和 Flux 全部落仓。
 
 ---
 
@@ -36,7 +37,7 @@
 | Flux | `clusters/ops` 只有 README，集群内无 `flux-system` | `apps/` 是手工 apply，Git 不是真值 |
 | ops-oc 运行时 | 手工加了 `envFrom`、`LITELLM_API_KEY`、OCI env | 仓库里的 `deployment.yaml` 没有这些字段，重建即回退 |
 | tailscale | `schematic.yaml` 含 tailscale，CP 已安装；无 `ExtensionServiceConfig` | 启动阻塞 → 70m 重启 |
-| edge | 使用 vanilla schematic，无 tailscale | 与 CP 的镜像/扩展不一致，属未声明漂移 |
+| edge | 使用 vanilla schematic，无 tailscale | **跨云机器网络缺一半**；必须换到与 CP 同一 tailscale schematic（这是 Phase 1 的硬项） |
 | 文档 | README 写 edge `10.0.0.4 / 168.110.36.240`，`nodes.yaml` 是 `10.0.0.3 / 155.248.188.63` | 文档与声明不一致 |
 | 节点补丁 | `patches/nodes/talos-ops-cp-01.yaml` 写 `192.168.0.0/24 / cn-north-4`，实际 `192.168.1.0/24 / cn-north-9` | 未被 `gen-configs.sh` 使用，但留在仓里易误用 |
 | 密钥 | B 仓有 admin/deploy kubeconfig，但无 `SOPS_AGE_KEY`、无 `TALOS_SECRETS_B64`、无 `TS_API_KEY`、无 `TALOS_READER_CONFIG_B64` | 声明式管线跑不起来 |
@@ -83,6 +84,16 @@
 
 **边界**：Flux 不管理 Talos OS（它运行在 OS 之上）；`talosctl` 不管理 K8s 业务对象（除 bootstrap/health）。
 
+### 3.1 网络平面（跨云）
+
+| 平面 | 承载 | 端点 | 依赖 |
+|---|---|---|---|
+| **KubeSpan** | K8s 节点间 Pod/Service 数据面 | 华为 `121.37.127.185:51820` ↔ OCI `155.248.188.63:51820`（公网 UDP） | Talos 内置，**不依赖 Tailscale** |
+| **Tailscale** | 统一机器/运维网络（CP、edge、A/B、你的终端） | 每节点 tailnet IP；`tag:lifeboat`；`--accept-dns=false` | `ext-tailscale` + `ExtensionServiceConfig` + 可复用 auth key |
+| **Cloudflare Tunnel** | `ops-oc.xieyucheng.top` HTTP 入口 | edge Traefik → ops-oc Service | 独立于 CP API（但 ops-oc Pod 在 CP 上） |
+
+结论：**Tailscale 保留且两台都装**，它只承载“机器网络”，不替代 KubeSpan 数据面；KubeSpan 也不替代 Tailscale 的跨云运维可达性。
+
 ---
 
 ## 4. 仓库结构（建议）
@@ -100,7 +111,7 @@ talos-ops/
 │   │   ├── common.yaml            # resolvers / registry mirrors / network
 │   │   ├── installer.yaml         # install image / disk / wipe
 │   │   ├── kubespan-l1.yaml       # KubeSpan 纯公网端点
-│   │   ├── extension-tailscale.yaml  # 如保留 tailscale，必须有完整 env
+│   │   ├── extension-tailscale.yaml  # 跨云机器网络，必须有完整 env
 │   │   ├── cp-node.yaml           # CP 角色
 │   │   ├── edge-node.yaml         # worker 角色
 │   │   └── nodes/<name>.yaml      # 真正的 per-node 覆盖（可选）
@@ -145,7 +156,7 @@ talos-ops/
 
 **删除/收敛**：
 - 删掉或接入 `talos/patches/nodes/talos-ops-cp-01.yaml`，避免与 `cp-node.yaml` 冲突；per-node 只保留一份真值。
-- `build-oci-amd64.yml` 的 vanilla schematic 与 CP 的 `4a0d65c...` 二选一：**要么统一 CP 也用 vanilla，要么 edge 也装 tailscale**；在 `schematic.yaml`/`schematic-id` 中显式声明。
+- `build-oci-amd64.yml` 的 vanilla schematic 与 CP 的 `4a0d65c...` 必须统一为**带 tailscale 的同一 schematic**；B 是跨云的，不允许 edge 留在 vanilla，否则机器网络只有 CP 一半。
 
 ---
 
@@ -163,7 +174,7 @@ talosctl gen config talos-ops https://192.168.1.69:6443 \
   --config-patch @talos/patches/common.yaml \
   --config-patch @talos/patches/installer.yaml \
   --config-patch @talos/patches/kubespan-l1.yaml \
-  --config-patch @talos/patches/extension-tailscale.yaml \  # 如保留 tailscale
+  --config-patch @talos/patches/extension-tailscale.yaml \  # 跨云机器网络，必需
   --config-patch-control-plane @talos/patches/cp-endpoint.yaml \
   --config-patch-control-plane @talos/patches/cp-node.yaml \
   --output-types controlplane --output out/cp.yaml
@@ -183,6 +194,25 @@ talosctl gen config talos-ops https://192.168.1.69:6443 \
 5. `machine.install.image` 与 schematic/version 一致。
 6. `talosctl validate --config ... --mode metal --strict` 通过。
 7. 无重复/冲突的 document（例如两份 `KubeNodeConfig`）。
+
+**Tailscale 配置模板（跨云机器网络，必需）**：
+
+```yaml
+apiVersion: v1alpha1
+kind: ExtensionServiceConfig
+name: tailscale
+environment:
+  - TS_AUTHKEY=${TS_AUTHKEY}       # 从 SOPS/Environment 注入，可复用、可轮换
+  - TS_HOSTNAME=${TS_HOSTNAME}     # 来自 nodes.yaml，如 talos-ops-cp-01
+  - TS_AUTH_ONCE=false             # 每次启动都确保登录；失效能重试
+  - TS_EXTRA_ARGS=--accept-dns=false
+  - TS_STATE_DIR=/var/lib/tailscale # 持久状态，重启不重新登录
+```
+
+要点：
+- **只要这个 document 存在，`ext-tailscale` 就会启动**，`startAllServices` 能完成，70 分钟 BootTimeout 不再触发；auth 是否成功是第二个独立问题。
+- `TS_AUTHKEY` 失效/过期时，`talos-verify` 要报“机器网络未登录”，但不应再导致整机重启。
+- 每台节点的 `TS_HOSTNAME` 必须来自 `nodes.yaml`，禁止两台同名设备（Tailscale 的“一机一设备”铁律）。
 
 ---
 
@@ -218,7 +248,7 @@ talosctl gen config talos-ops https://192.168.1.69:6443 \
 | `TALOS_READER_CONFIG_B64` | GitHub Secret | 诊断/verify/stats | `os:reader`，只读 |
 | `KUBECONFIG_ADMIN_B64` | GitHub Environment Secret | bootstrap/Flux/break-glass | 只在闸门 Job |
 | `KUBECONFIG_DEPLOY_B64` | K8s Secret（由 Environment 注入） | ops-oc 日常本 ns 写 + 全局读 | 挂 `/root/.kube/config`，非 admin |
-| `TS_AUTHKEY`（如保留 tailscale） | GitHub Environment Secret / SOPS | tailscale 登录 | 一次性/可轮换；不进日志 |
+| `TS_AUTHKEY`（必需） | GitHub Environment Secret / SOPS | tailscale 登录（跨云机器网络） | 可复用/可轮换；不进日志 |
 | 云 AK/SK | GitHub Secrets | Terraform/ECS/OCI | 最小权限；优先 OIDC（若云支持） |
 | 应用 Secret | Infisical/External Secrets | ops-oc/gateway 运行时 | 不进 git；不写日志 |
 
@@ -241,7 +271,7 @@ talosctl gen config talos-ops https://192.168.1.69:6443 \
 - `talosctl apply-config --dry-run --file out/<node>.yaml` → **No changes**
 - `talosctl health --wait-timeout 5m`
 - `talosctl get machinestatus -o yaml` → `stage: running`
-- `talosctl service <extension>` → `Running`（如 tailscale）
+- `talosctl service ext-tailscale` → `Running`；`/var/lib/tailscale/tailscaled.state` 的 `BackendState=Running`（跨云机器网络在线）
 - `talosctl get kubespanpeerstatuses` → `up`
 - `talosctl etcd members`（CP）→ 成员数与预期一致
 - `kubectl get nodes` → 全部 `Ready`
@@ -279,7 +309,7 @@ talosctl gen config talos-ops https://192.168.1.69:6443 \
 - 串行：`--max-parallel=1`；CP 逐台；每次升级前 `etcd snapshot`。
 - `talosctl upgrade --image factory.talos.dev/metal-installer/<schematic-id>:<version> --wait`。
 - Talos 升级是 A/B 镜像；失败可 `talosctl rollback`；K8s 升级单独用 `talosctl upgrade-k8s`（不要和 OS 升级混在一个 PR）。
-- 单 CP：升级窗口内 API 会中断，必须公告 + 快照；若做 3 CP，则滚动升级。
+- **单 CP（B 的既定口径，2026-12-09 决定不上 3 节点）**：升级窗口内 API 必然中断，必须公告 + etcd 快照 + 选 A 空闲窗口；不做 3 CP 滚动升级。
 
 ### 9.2 灾备
 
@@ -306,10 +336,20 @@ talosctl gen config talos-ops https://192.168.1.69:6443 \
 | 换 IP | 改 `nodes.yaml` public_ip + `KubeSpanEndpointsConfig` → PR → apply `--mode=no-reboot` → 验 KubeSpan up |
 | 重装 | `talos-rebuild`（confirm + 快照 + reset + apply + bootstrap） |
 | 下线 | `talos-teardown`（drain + reset + Terraform destroy；先确认数据/密钥已备份） |
-| 扩 CP | 先加节点 → `etcd members` 3 → 再升级/变更；不允许 2 CP 长期运行（quorum 2/2） |
+| 扩 CP | **B 不做跨云多 CP**；若未来真要 HA，只在华为同 VPC 加奇数成员（3/5），绝不允许跨云 etcd quorum |
 | 缩 CP | 先从 etcd 移除成员 → reset → Terraform destroy；保持奇数 |
 
-**HA 建议**：B 作为救生艇，**至少 1 CP 可重建**；如果预算允许，**3 CP 同 VPC** 才是真 HA（etcd quorum=3）。单 CP 的 RTO 依赖快照+重建，必须演练。B 的 edge 保持 worker，不参与 etcd。
+**HA 口径（2026-12-09 决定：不上 3 节点；两台宿主机跨云）**：
+
+- B 是**单 CP 非 HA**；任何 CP 故障/升级/重启都会导致 API 中断，这是明确接受的风险。
+- **不要跨云做 3 CP**：etcd quorum 压在跨境链路（~180ms、10–20% 丢包）上，比单 CP 更危险。未来若真要 HA，新增 CP 必须放**华为同 VPC**（低延迟），edge 继续只做 worker。
+- 单 CP 的补偿：
+  1. etcd 快照 **1h** 一次 + age 加密 + OBS/S3（单 CP 的 RPO 不能按 6h 放）；
+  2. Talos secrets bundle / PKI / admin kubeconfig 的离线副本；
+  3. `talos-rebuild` 自动化，RTO ≤ 30m；
+  4. A 持 B admin，B 挂了由 A 重建；B 持 A admin，A 挂了由 B 救；
+  5. 季度重建演练 + 月度恢复演练。
+- **edge 必须装 tailscale**（统一机器网络），但不参与 etcd。
 
 ---
 
@@ -339,9 +379,10 @@ talosctl gen config talos-ops https://192.168.1.69:6443 \
   - Cloudflare：`ops-oc.xieyucheng.top` DNS/Tunnel；单一源，修掉 README 与 `nodes.yaml` 的 IP 漂移。
   - state：加密后端（OBS/S3）+ locking；plan 在 PR，apply 在 environment。
 - **Image Factory**：
-  - `schematic.yaml` 内容哈希 = `schematic-id`；`build-oci-amd64` 与 CP 使用**同一** schematic，或显式声明“CP 有 tailscale、edge 无”。
+  - `schematic.yaml` 内容哈希 = `schematic-id`；**CP 和 edge 必须使用同一 schematic（含 tailscale）**，否则跨云机器网络只有一半。
+  - `build-oci-amd64.yml` 的 `SCHEMATIC` 改为 `$(cat talos/schematic-id)`（当前是 vanilla `376567...`）；edge 重新镜像/升级到该 installer 后才会出现在 tailnet。
   - 升级 installer image 必须带 schematic；否则扩展丢失（A 仓已踩）。
-  - 扩展最小化：**没有完整 `ExtensionServiceConfig` 的扩展不装**；B 的 tailscale 如果只用于运维逃生，优先用 Cloudflare Tunnel + KubeSpan，减少启动依赖。
+  - 扩展最小化：**每个装进 schematic 的扩展都必须有完整 `ExtensionServiceConfig` 和 CI 断言**；tailscale 是跨云统一机器网络，不是可删项。
 
 ---
 
@@ -402,7 +443,8 @@ talosctl gen config talos-ops https://192.168.1.69:6443 \
 - 同时把该 patch 进仓 + PR（避免下次重建再犯）。
 
 ### Phase 1：Talos 声明式管线（1–2 天）
-- 补 `talos/patches/extension-tailscale.yaml`（或决定移除 tailscale）。
+- 补 `talos/patches/extension-tailscale.yaml`（**保留 tailscale**，补全 `TS_AUTHKEY`/`TS_HOSTNAME`/`TS_AUTH_ONCE=false`/`TS_EXTRA_ARGS`）。
+- 把 edge 从 vanilla 升级到与 CP 同一 tailscale schematic（`build-oci-amd64` 的 `SCHEMATIC` 改为 `$(cat talos/schematic-id)`）。
 - 加 `secrets.sops.yaml` + `.sops.yaml` + `SOPS_AGE_KEY`。
 - 改 `gen-configs.sh` 为 A 仓模式（输入生成、validate、不改现网）。
 - 加 `talos-config-check`、`talos-plan`、`talos-apply`、`talos-verify`。
@@ -420,15 +462,17 @@ talosctl gen config talos-ops https://192.168.1.69:6443 \
 - 写 `docs/runbooks/rebuild.md` / `restore.md` / `peer-keys.md`，演练一次。
 
 ### Phase 4：加固/可选（1 周+）
-- 3 CP HA（如预算允许）；QEMU/`talosctl cluster create` 启动冒烟；Kyverno 基线；Renovate；Omni 评估。
+- 单 CP 重建演练常态化（季度）；QEMU/`talosctl cluster create` 启动冒烟；Kyverno 基线；Renovate；不引入 Omni/CAPI（lifeboat 保持独立）。
 
 ---
 
 ## 17. 验收标准
 
 - `talos-verify` 连续 7 天：0 drift、`stage=running`、所有节点 Ready、KubeSpan up、etcd 健康。
+- **跨云机器网络**：CP 和 edge 都在 tailnet 在线；`ext-tailscale` `Running`、`BackendState=Running`；A/B 节点可经 tailnet 互达。
 - CP 连续 7 天无 70 分钟重启；`dashboard.log` 不再出现 70m28s 周期。
 - ops-oc 连续 7 天 `RESTARTS` 不增长（计划内除外）；容器内 `kubectl auth can-i list nodes` = yes（app-deploy 生效）。
+- 单 CP 明确非 HA：RTO ≤ 30m、RPO ≤ 1h；季度重建演练通过。
 - 从零重建 B（Terraform + Talos + Flux）≤ 30 分钟（不含云资源创建等待），所有应用 Running。
 - `restore-drill` 通过，RTO/RPO 有记录。
 - 仓内无明文密钥；日志/artifact 无密钥；`secret-hygiene` 绿。
