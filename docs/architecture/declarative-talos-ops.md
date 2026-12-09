@@ -101,7 +101,7 @@
 | 节点 | 实际位置 | tailnet 名 | 标签 |
 |---|---|---|---|
 | B CP | 华为 cn-north-9（hw69，192.168.1.69） | `ops-hw-cn9-cp1` | `tag:hw` |
-| B edge | OCI ap-tokyo-1（vm-proxy，10.0.0.3） | `ops-oci-tky-edge1` | `tag:oci` |
+| B edge | OCI ap-tokyo-1 实例 `vm-proxy`（10.0.0.3 / 155.248.188.63） | `ops-oci-tky-edge1` | `tag:oci` |
 
 A 集群未来是**生产集群**，机器名不再带 `poc`。正式集群名用 **`prod`**，机器名格式是 `prod-hw-cn9-cp1` / `prod-oci-tky-wk1`；不要再用 `poc` 或 `talos-prod` 作为机器名前缀。`talos-poc` 只是历史仓名。A 已经在跑，现有节点保留旧名，先加 `ops.link-seek/display-name` 注解，等重建/维护窗口再改，避免 etcd member/Longhorn 对象牵连。
 
@@ -109,7 +109,7 @@ A 集群未来是**生产集群**，机器名不再带 `poc`。正式集群名�
 - **一台机器一个设备**：重装/清 state 会产生新设备，必须删旧设备；改名救不了重复设备。
 - `TS_AUTH_ONCE=true` 是稳态（有 state 不重复登录）；**改 `TS_HOSTNAME`/首次注册时**临时用 `TS_AUTH_ONCE=false` + 现签 key，`restart ext-tailscale` 让新名字生效，改完回到 `true`。
 - `mesh-hw-69` 是**旧宿主 mesh**设备（不是 Talos 扩展），已离线；新的 Talos 扩展设备是 `ops-hw-cn9-cp1`，不要混。
-- 旧的 `vm-proxy` / `mesh-oci-proxy` 设备同理，edge 升级到 tailscale schematic 后新设备是 `ops-oci-tky-edge1`。
+- B edge 是 OCI 实例 `vm-proxy`（10.0.0.3 / 155.248.188.63），升级到 tailscale schematic 后新设备是 `ops-oci-tky-edge1`；旧的 `mesh-oci-proxy` 是 **A litellm egress 目标**，先别删。
 
 ### 3.3 tailnet 盘点（2026-12-09，`ts-acl-apply verify` + `ts-cleanup` dry-run）
 
@@ -120,17 +120,20 @@ A 集群未来是**生产集群**，机器名不再带 `poc`。正式集群名�
 | **在用 A 节点** | `talos-poc-cp` 100.103.138.13 online `tag:oci`；`talos-hw21` 100.87.204.63 online `tag:oci`；`talos-poc-worker` 100.99.14.109 online `tag:oci`；`talos-ali-sz` 100.126.150.106 online `tag:oci`；`talos-dxp-hrb` 100.71.71.93 online `tag:oci`；`talos-edk-lpt` 100.78.139.91 online `tag:oci` | **保留；修正 tag**：`talos-poc-cp`/`talos-hw21` → `tag:hw`；`talos-ali-sz` → `tag:ali`；其余保持 `tag:oci` |
 | **在用 B CP** | `ops-hw-cn9-cp1` 100.72.209.31 online `tag:hw` | 保留（2026-12-09 03:41 现签 key 登录成功） |
 | **在用个人设备** | `mesh-xyc-pc` 100.69.220.112 online；`mesh-yx-wsl` 100.114.10.121 online | 保留 |
-| **退网垃圾（待删）** | `talos-poc-cp` 100.127.163.22 offline；`talos-hw21` 100.92.157.97 offline；`talos-ali-sz` 100.74.132.63 offline；`talos-dxp-hrb` 100.124.44.25 offline；`talos-edk-lpt` 100.67.113.71 offline；`mesh-hw-21` 100.100.246.95 offline；`mesh-hw-41` 100.73.182.4 offline；`mesh-hw-69` 100.93.119.21 offline；`mesh-ali-gz` 100.85.128.116 offline；`mesh-oci-proxy` 100.73.221.121 offline | **删除**（逐个 `ts-acl-apply mode=delete-device`，只删离线；删前确认 IP 不在用） |
+| **退网垃圾（待删）** | `talos-poc-cp` 100.127.163.22 offline；`talos-hw21` 100.92.157.97 offline；`talos-ali-sz` 100.74.132.63 offline；`talos-dxp-hrb` 100.124.44.25 offline；`talos-edk-lpt` 100.67.113.71 offline；`mesh-hw-21` 100.100.246.95 offline；`mesh-hw-41` 100.73.182.4 offline；`mesh-hw-69` 100.93.119.21 offline；`mesh-ali-gz` 100.85.128.116 offline | **删除**（逐个 `ts-acl-apply mode=delete-device`，只删离线；删前确认 IP 不在用） |
+| **暂缓删除（A 依赖）** | `mesh-oci-proxy` 100.73.221.121 offline | **先别删**：A 的 `litellm-prod` `HTTPS_PROXY` 仍指向它；先修 A egress 再删 |
 | **个人设备（用户定）** | `mesh-yx-mac` 100.78.144.89 offline；`nova 12 Ultra 星耀版` 100.103.174.2 offline | 用户决定，不擅自删 |
 
 清理顺序（避免把 ACL 的 `tag:hw` 清空）：
 
-1. 先删**同名重复**的离线旧注册（`talos-poc-cp`/`talos-hw21`/`talos-ali-sz`/`talos-dxp-hrb`/`talos-edk-lpt` 的 offline IP），让 hostname 唯一；
+0. **先修 A 的 litellm egress**：A `litellm-prod` 目前 `HTTPS_PROXY=http://100.73.221.121:3128`，指向旧 `mesh-oci-proxy`（已离线）；在 A 侧换成自己的代理之前，`mesh-oci-proxy` **不能删**。
+1. 再删**同名重复**的离线旧注册（`talos-poc-cp`/`talos-hw21`/`talos-ali-sz`/`talos-dxp-hrb`/`talos-edk-lpt` 的 offline IP），让 hostname 唯一；
 2. 把在线 A 节点 retag 到 `tag:hw`/`tag:ali`/`tag:oci`；
-3. 再删旧宿主 mesh（`mesh-hw-21/41/69`、`mesh-ali-gz`、`mesh-oci-proxy`）；
+3. 再删旧宿主 mesh（`mesh-hw-21/41/69`、`mesh-ali-gz`）；`mesh-oci-proxy` 等 A egress 修好后再删；
 4. B CP 已按 `ops-hw-cn9-cp1`（`tag:hw`）注册；edge 待重装/升级到统一 schematic 后按 `ops-oci-tky-edge1`（`tag:oci`）注册。
 
 > 现状的 `tag:hw` 仍在旧 `mesh-*` 宿主设备上；B CP 已先补上 `tag:hw`，所以后续删除旧 mesh 不会让 ACL 的 `tag:hw` 为空。A 节点的 retag 仍建议先删同名离线旧注册再执行。
+> **跨集群依赖**：OCI 实例 `vm-proxy`（10.0.0.3 / 155.248.188.63）现在就是 B edge `talos-ops-edge-01`；A 的旧 K3S egress 已退役，但 A `litellm-prod` 的 `HTTPS_PROXY` 仍写死 `100.73.221.121:3128`（旧 `mesh-oci-proxy`，离线）。B edge 重装不会修复 A egress；A 需要自己的代理，修好前不要删 `mesh-oci-proxy`。
 > 2026-12-09 03:41 实测：`ops-hw-cn9-cp1` online、`ext-tailscale Running`、`machinestatus.stage=running`，uptime 已跨过 70 分钟且未重启。
 > `ts-cleanup` 的 `NEVER` 列表还保护着 `mesh-hw-21/41/ali-gz`，需要同步改成“只保护在用设备”，否则它们永远不会被清。
 
