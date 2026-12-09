@@ -1,0 +1,8 @@
+# 数据盘 /dev/vdb：既有 ext4（label=data，含 k3s 迁移备份与 keys）。
+# 只挂载、绝不格式化：ExistingVolumeConfig 按 UUID 精确匹配。
+apiVersion: v1alpha1
+kind: ExistingVolumeConfig
+name: data
+discovery:
+  volumeSelector:
+    match: volume.uuid == "100ace4c-dc5f-47fd-87a3-f02dc1e193e5"
