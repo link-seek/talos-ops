@@ -100,16 +100,16 @@
 
 | 节点 | 实际位置 | tailnet 名 | 标签 |
 |---|---|---|---|
-| B CP | 华为 cn-north-9（hw69，192.168.1.69） | `talos-ops-hw-cn9-cp1` | `tag:hw` |
-| B edge | OCI ap-tokyo-1（vm-proxy，10.0.0.3） | `talos-ops-oci-tky-edge1` | `tag:oci` |
+| B CP | 华为 cn-north-9（hw69，192.168.1.69） | `ops-hw-cn9-cp1` | `tag:hw` |
+| B edge | OCI ap-tokyo-1（vm-proxy，10.0.0.3） | `ops-oci-tky-edge1` | `tag:oci` |
 
-A 集群未来是**生产集群**，机器名不再带 `poc`。建议正式集群名用 `talos-prod`，则格式是 `talos-prod-hw-cn9-cp1` / `talos-prod-oci-tky-wk1`；如果嫌长，用 `prod-hw-cn9-cp1` 也可以，但不要再用 `talos-poc` 作为机器名前缀。`talos-poc` 只是历史仓名。A 已经在跑，现有节点保留旧名，先加 `ops.link-seek/display-name` 注解，等重建/维护窗口再改，避免 etcd member/Longhorn 对象牵连。
+A 集群未来是**生产集群**，机器名不再带 `poc`。正式集群名用 **`prod`**，机器名格式是 `prod-hw-cn9-cp1` / `prod-oci-tky-wk1`；不要再用 `poc` 或 `talos-prod` 作为机器名前缀。`talos-poc` 只是历史仓名。A 已经在跑，现有节点保留旧名，先加 `ops.link-seek/display-name` 注解，等重建/维护窗口再改，避免 etcd member/Longhorn 对象牵连。
 
 - `TS_HOSTNAME` 从 `talos/nodes.yaml` 的 `tailscale_hostname` 注入，禁止两台同名。
 - **一台机器一个设备**：重装/清 state 会产生新设备，必须删旧设备；改名救不了重复设备。
 - `TS_AUTH_ONCE=true` 是稳态（有 state 不重复登录）；**改 `TS_HOSTNAME`/首次注册时**临时用 `TS_AUTH_ONCE=false` + 现签 key，`restart ext-tailscale` 让新名字生效，改完回到 `true`。
-- `mesh-hw-69` 是**旧宿主 mesh**设备（不是 Talos 扩展），已离线；新的 Talos 扩展设备是 `talos-ops-hw-cn9-cp1`，不要混。
-- 旧的 `vm-proxy` / `mesh-oci-proxy` 设备同理，edge 升级到 tailscale schematic 后新设备是 `talos-ops-oci-tky-edge1`。
+- `mesh-hw-69` 是**旧宿主 mesh**设备（不是 Talos 扩展），已离线；新的 Talos 扩展设备是 `ops-hw-cn9-cp1`，不要混。
+- 旧的 `vm-proxy` / `mesh-oci-proxy` 设备同理，edge 升级到 tailscale schematic 后新设备是 `ops-oci-tky-edge1`。
 
 ### 3.3 tailnet 盘点（2026-12-09，`ts-acl-apply verify` + `ts-cleanup` dry-run）
 
@@ -127,7 +127,7 @@ A 集群未来是**生产集群**，机器名不再带 `poc`。建议正式集�
 1. 先删**同名重复**的离线旧注册（`talos-poc-cp`/`talos-hw21`/`talos-ali-sz`/`talos-dxp-hrb`/`talos-edk-lpt` 的 offline IP），让 hostname 唯一；
 2. 把在线 A 节点 retag 到 `tag:hw`/`tag:ali`/`tag:oci`；
 3. 再删旧宿主 mesh（`mesh-hw-21/41/69`、`mesh-ali-gz`、`mesh-oci-proxy`）；
-4. B 节点注册后按 `talos-ops-hw-cn9-cp1`（`tag:hw`）/`talos-ops-oci-tky-edge1`（`tag:oci`）落 tag。
+4. B 节点注册后按 `ops-hw-cn9-cp1`（`tag:hw`）/`ops-oci-tky-edge1`（`tag:oci`）落 tag。
 
 > 现状的 `tag:hw` 全在旧 `mesh-*` 宿主设备上；如果先删它们再 retag，ACL 的 `tag:hw` 会暂时为空，所以顺序不能反。
 > `ts-cleanup` 的 `NEVER` 列表还保护着 `mesh-hw-21/41/ali-gz`，需要同步改成“只保护在用设备”，否则它们永远不会被清。
@@ -241,7 +241,7 @@ kind: ExtensionServiceConfig
 name: tailscale
 environment:
   - TS_AUTHKEY=${TS_AUTHKEY}       # CI 现签，短有效期（如 1h）；首次登录用
-  - TS_HOSTNAME=${TS_HOSTNAME}     # 来自 nodes.yaml，如 talos-ops-hw-cn9-cp1
+  - TS_HOSTNAME=${TS_HOSTNAME}     # 来自 nodes.yaml，如 ops-hw-cn9-cp1
   - TS_AUTH_ONCE=true              # 有 state 时不再登录；重建时现签新 key
   - TS_EXTRA_ARGS=--accept-dns=false
   - TS_STATE_DIR=/var/lib/tailscale # 持久状态，重启不重新登录
@@ -502,7 +502,7 @@ export TS_AUTHKEY="$KEY"
 ### Phase 1：Talos 声明式管线（1–2 天）
 - 补 `talos/patches/extension-tailscale.yaml`（**保留 tailscale**，补全 `TS_HOSTNAME`/`TS_AUTH_ONCE=true`/`TS_EXTRA_ARGS`；`TS_AUTHKEY` 由 CI 现签）。
 - 把 edge 从 vanilla 升级到与 CP 同一 tailscale schematic（`build-oci-amd64` 的 `SCHEMATIC` 改为 `$(cat talos/schematic-id)`）。
-- 把 `talos/nodes.yaml` 的 `tailscale_hostname` 改成规范名：`talos-ops-hw-cn9-cp1` / `talos-ops-oci-tky-edge1`；升级后删掉旧 `mesh-*` / `vm-proxy` 残留设备。
+- 把 `talos/nodes.yaml` 的 `tailscale_hostname` 改成规范名：`ops-hw-cn9-cp1` / `ops-oci-tky-edge1`；升级后删掉旧 `mesh-*` / `vm-proxy` 残留设备。
 - 加 `secrets.sops.yaml` + `.sops.yaml` + `SOPS_AGE_KEY`。
 - 改 `gen-configs.sh` 为 A 仓模式（输入生成、validate、不改现网）。
 - 加 `talos-config-check`、`talos-plan`、`talos-apply`、`talos-verify`。
@@ -527,7 +527,7 @@ export TS_AUTHKEY="$KEY"
 ## 17. 验收标准
 
 - `talos-verify` 连续 7 天：0 drift、`stage=running`、所有节点 Ready、KubeSpan up、etcd 健康。
-- **跨云机器网络**：CP 和 edge 都在 tailnet 在线，名字为 `talos-ops-hw-cn9-cp1` / `talos-ops-oci-tky-edge1`；`ext-tailscale` `Running`、`BackendState=Running`；A/B 节点可经 tailnet 互达。
+- **跨云机器网络**：CP 和 edge 都在 tailnet 在线，名字为 `ops-hw-cn9-cp1` / `ops-oci-tky-edge1`；`ext-tailscale` `Running`、`BackendState=Running`；A/B 节点可经 tailnet 互达。
 - CP 连续 7 天无 70 分钟重启；`dashboard.log` 不再出现 70m28s 周期。
 - ops-oc 连续 7 天 `RESTARTS` 不增长（计划内除外）；容器内 `kubectl auth can-i list nodes` = yes（app-deploy 生效）。
 - 单 CP 明确非 HA：RTO ≤ 30m、RPO ≤ 1h；季度重建演练通过。
