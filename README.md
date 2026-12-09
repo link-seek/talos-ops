@@ -19,5 +19,6 @@
 
 ## 跨集群注意事项（2026-12-09）
 - OCI 实例 `vm-proxy` 现在就是 B edge `talos-ops-edge-01`；A 的旧 K3S egress 已退役。
-- 但 A 的 `litellm-prod` 仍把 `HTTPS_PROXY` 指向 `100.73.221.121:3128`（旧 `mesh-oci-proxy`，离线）。
-- **动 B edge 前先修 A 的 litellm egress**；`mesh-oci-proxy` 在 A 修好前不要从 tailnet 删除。
+- A 的 `litellm-prod` 仍把 `HTTPS_PROXY` 指向 `100.73.221.121:3128`（旧 `mesh-oci-proxy`，离线），但实测 24h **0 次模型请求**（仅健康检查）；A 当前活跃模型网关是 `opencode-go-policy`。
+- A 的 `opencode-team` 仍把 `LITELLM_BASE_URL` 指向旧 tailnet `http://100.127.163.22:4000`（离线）；如该实例要用模型，需 A 侧单独修。
+- **动 B edge 前先确认 A litellm 去留**；`mesh-oci-proxy` 在确认前不要从 tailnet 删除。
