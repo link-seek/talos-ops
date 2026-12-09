@@ -15,6 +15,7 @@ common=(--with-secrets "$OUT_DIR/secrets.yaml" --talos-version "$V" --kubernetes
 talosctl gen config talos-ops https://192.168.1.69:6443 "${common[@]}" --install-disk /dev/vda \
   --config-patch-control-plane @talos/patches/cp-endpoint.yaml \
   --config-patch-control-plane @talos/patches/cp-node.yaml \
+  --config-patch-control-plane @talos/patches/volume-data.yaml \
   --output-types controlplane --output "$OUT_DIR/cp.yaml" --force
 talosctl machineconfig patch "$OUT_DIR/cp.yaml" --patch @talos/patches/post-cp.yaml --output "$OUT_DIR/cp.yaml"
 talosctl gen config talos-ops https://192.168.1.69:6443 "${common[@]}" --install-disk /dev/sda \
