@@ -1,5 +1,5 @@
 name: sync-gh-token
-# 把 org 的 AGENT_GITHUB_TOKEN 同步进 B 集群 ops-oc-gh Secret，供 ops-oc 内 gh 用。
+# 把 org 的 PROD_GH_TOKEN 同步进 B 集群 ops-oc-gh Secret，供 ops-oc 内 gh 用。
 # 默认 dry-run（只验 token 可用 + 打指纹）；apply=true 才写入。
 # 沿用 rotate-opencode-key 范式：先验后转，401 即中止不动集群。
 on:
@@ -85,11 +85,11 @@ jobs:
           kubectl -n ops-oc get secret ops-oc-breakglass -o name
       - name: verify token
         env:
-          GH_TOKEN: ${{ secrets.AGENT_GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.PROD_GH_TOKEN }}
         run: |
           set -euo pipefail
           umask 077
-          [ -n "$GH_TOKEN" ] || { echo "FAIL: AGENT_GITHUB_TOKEN 缺失"; exit 1; }
+          [ -n "$GH_TOKEN" ] || { echo "FAIL: PROD_GH_TOKEN 缺失"; exit 1; }
           LOGIN=$(curl -sS -m 20 -H "Authorization: Bearer $GH_TOKEN" https://api.github.com/user | python3 -c 'import json,sys;print(json.load(sys.stdin).get("login",""))')
           [ -n "$LOGIN" ] || { echo "FAIL: token 无效（401/403）"; exit 1; }
           echo "token login=$LOGIN"
@@ -97,7 +97,7 @@ jobs:
       - name: write secret
         if: ${{ inputs.apply == true }}
         env:
-          GH_TOKEN: ${{ secrets.AGENT_GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.PROD_GH_TOKEN }}
         run: |
           set -euo pipefail
           umask 077
