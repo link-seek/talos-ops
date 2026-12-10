@@ -1,0 +1,60 @@
+name: sync-gh-token
+# 把 org 的 AGENT_GITHUB_TOKEN 同步进 B 集群 ops-oc-gh Secret，供 ops-oc 内 gh 用。
+# 默认 dry-run（只验 token 可用 + 打指纹）；apply=true 才写入。
+# 沿用 rotate-opencode-key 范式：先验后转，401 即中止不动集群。
+on:
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: "true=写入集群；false=dry-run（默认）"
+        type: boolean
+        default: false
+        required: true
+permissions: {contents: read}
+concurrency: {group: sync-gh-token, cancel-in-progress: false}
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: install kubectl
+        run: |
+          curl -fsSL -o /usr/local/bin/kubectl "https://dl.k8s.io/release/v1.37.3/bin/linux/amd64/kubectl" || \
+          curl -fsSL -o /usr/local/bin/kubectl "https://dl.k8s.io/release/stable/bin/linux/amd64/kubectl"
+          chmod +x /usr/local/bin/kubectl
+          kubectl version --client
+      - name: load B kubeconfig
+        env:
+          B_KC: ${{ secrets.KUBECONFIG_ADMIN_B64 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          [ -n "$B_KC" ] || { echo "FAIL: KUBECONFIG_ADMIN_B64 缺失"; exit 1; }
+          printf '%s' "$B_KC" | base64 -d > /tmp/b.kubeconfig
+          chmod 600 /tmp/b.kubeconfig
+          echo "KUBECONFIG=/tmp/b.kubeconfig" >> "$GITHUB_ENV"
+      - name: verify token
+        env:
+          GH_TOKEN: ${{ secrets.AGENT_GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          umask 077
+          [ -n "$GH_TOKEN" ] || { echo "FAIL: AGENT_GITHUB_TOKEN 缺失"; exit 1; }
+          LOGIN=$(curl -sS -m 20 -H "Authorization: Bearer $GH_TOKEN" https://api.github.com/user | python3 -c 'import json,sys;print(json.load(sys.stdin).get("login",""))')
+          [ -n "$LOGIN" ] || { echo "FAIL: token 无效（401/403）"; exit 1; }
+          echo "token login=$LOGIN"
+          printf '%s' "$GH_TOKEN" | sha256sum | cut -c1-16 | sed 's/^/fingerprint=/'
+      - name: write secret
+        if: ${{ inputs.apply == true }}
+        env:
+          GH_TOKEN: ${{ secrets.AGENT_GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          umask 077
+          printf '%s' "$GH_TOKEN" > /tmp/gh.token
+          chmod 600 /tmp/gh.token
+          kubectl -n ops-oc create secret generic ops-oc-gh \
+            --from-file=GH_TOKEN=/tmp/gh.token \
+            --dry-run=client -o yaml | kubectl apply -f -
+          kubectl -n ops-oc get secret ops-oc-gh -o jsonpath='{.data}' | python3 -c "import json,sys;print({k:len(v) for k,v in json.load(sys.stdin).items()})"
+          rm -f /tmp/gh.token
