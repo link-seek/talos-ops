@@ -108,3 +108,10 @@ jobs:
             --dry-run=client -o yaml | kubectl apply -f -
           kubectl -n ops-oc get secret ops-oc-gh -o jsonpath='{.data}' | python3 -c "import json,sys;print({k:len(v) for k,v in json.load(sys.stdin).items()})"
           rm -f /tmp/gh.token
+      - name: restart + verify ops-oc
+        if: ${{ inputs.apply == true }}
+        run: |
+          set -euo pipefail
+          kubectl -n ops-oc rollout restart deploy/ops-oc
+          kubectl -n ops-oc rollout status deploy/ops-oc --timeout=180s
+          kubectl -n ops-oc exec deploy/ops-oc -- gh api user --jq .login
