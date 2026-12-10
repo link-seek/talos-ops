@@ -66,6 +66,7 @@ jobs:
           sed -i "s|https://[^:]*:6443|https://${CPIP}:6443|" /tmp/b.kubeconfig
           chmod 600 /tmp/b.kubeconfig
           echo "KUBECONFIG=/tmp/b.kubeconfig" >> "$GITHUB_ENV"
+          export KUBECONFIG=/tmp/b.kubeconfig
           kubectl -n ops-oc get secret ops-oc-breakglass -o name
       - name: verify token
         env:
