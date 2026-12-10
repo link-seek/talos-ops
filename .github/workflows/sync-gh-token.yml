@@ -28,22 +28,22 @@ jobs:
           TS_API_KEY: ${{ secrets.TS_API_KEY }}
         run: |
           set -euo pipefail
-          [ -n "$TS_API_KEY" ] || { echo "FAIL: TS_API_KEY 缺失（talos-ops 仓 secrets）"; exit 1; }
+          [ -n "$TS_API_KEY" ] || { echo "FAIL: TS_API_KEY 缺失"; exit 1; }
           curl -fsSL https://tailscale.com/install.sh | sh
-          KEY="$(curl -sS -m 30 -X POST -H "Authorization: Bearer $(printf '%s' "$TS_API_KEY" | tr -d '
- ')" -H 'Content-Type: application/json' -d '{"capabilities":{"devices":{"create":{"reusable":false,"ephemeral":true,"preauthorized":true,"tags":["tag:github"]}}},"expirySeconds":1800}' https://api.tailscale.com/api/v2/tailnet/-/keys | python3 -c 'import json,sys;print(json.load(sys.stdin).get("key",""))')"
+          CLEAN="$(printf '%s' "$TS_API_KEY" | tr -d '[:space:]')"
+          KEY="$(curl -sS -m 30 -X POST -H "Authorization: Bearer $CLEAN" -H 'Content-Type: application/json' -d '{"capabilities":{"devices":{"create":{"reusable":false,"ephemeral":true,"preauthorized":true,"tags":["tag:github"]}}},"expirySeconds":1800}' https://api.tailscale.com/api/v2/tailnet/-/keys | python3 -c 'import json,sys;print(json.load(sys.stdin).get("key",""))')"
           [ -n "$KEY" ] || { echo "FAIL: mint key"; exit 1; }
           echo "::add-mask::$KEY"
           sudo tailscale up --authkey="$KEY" --hostname="ci-ts-$GITHUB_RUN_ID" --accept-routes=false --accept-dns=false
           tailscale status --json > /tmp/ts.json
-          python3 - <<'PY'
+          python3 <<'PYEOF_INNER'
           import json
-          d=json.load(open('/tmp/ts.json'))
-          names=sorted({p.get('HostName','?') for p in d.get('Peer',{}).values()})
+          d = json.load(open('/tmp/ts.json'))
+          names = sorted({p.get('HostName', '?') for p in d.get('Peer', {}).values()})
           print('tailnet peers:', ', '.join(names))
-          cands=[p['TailscaleIPs'][0] for p in d.get('Peer',{}).values() if 'talos-ops-cp' in p.get('HostName','')]
-          open('/tmp/cpip.txt','w').write(cands[0] if cands else '')
-          PY
+          cands = [p['TailscaleIPs'][0] for p in d.get('Peer', {}).values() if 'talos-ops-cp' in p.get('HostName', '')]
+          open('/tmp/cpip.txt', 'w').write(cands[0] if cands else '')
+          PYEOF_INNER
           [ -s /tmp/cpip.txt ] || { echo "FAIL: tailnet 上找不到 talos-ops-cp（见上方 peers 列表）"; exit 1; }
           echo "CPIP=$(cat /tmp/cpip.txt)" >> "$GITHUB_ENV"
       - name: load B kubeconfig (via tailnet)
