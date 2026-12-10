@@ -5,10 +5,10 @@ name: sync-gh-token
 on:
   workflow_dispatch:
     inputs:
-      cp_host:
-        description: "B 控制面在 tailnet 上的 HostName"
+      cp_hosts:
+        description: "B 控制面候选 HostName（逗号分隔，逐个探活 6443）"
         type: string
-        default: "mesh-hw-69"
+        default: "mesh-hw-69,ops-hw-cn9-cp1"
         required: true
       apply:
         description: "true=写入集群；false=dry-run（默认）"
@@ -31,10 +31,10 @@ jobs:
       - name: join tailnet (ephemeral)
         env:
           TS_API_KEY: ${{ secrets.TS_API_KEY }}
-          CP_HOST: ${{ inputs.cp_host }}
+          CP_HOSTS: ${{ inputs.cp_hosts }}
         run: |
           set -euo pipefail
-          [ -n "$CP_HOST" ] || { echo "FAIL: cp_host 为空"; exit 1; }
+          [ -n "$CP_HOSTS" ] || { echo "FAIL: cp_hosts 为空"; exit 1; }
           [ -n "$TS_API_KEY" ] || { echo "FAIL: TS_API_KEY 缺失"; exit 1; }
           curl -fsSL https://tailscale.com/install.sh | sh
           CLEAN="$(printf '%s' "$TS_API_KEY" | tr -d '[:space:]')"
@@ -44,16 +44,31 @@ jobs:
           sudo tailscale up --authkey="$KEY" --hostname="ci-ts-$GITHUB_RUN_ID" --accept-routes=false --accept-dns=false
           tailscale status --json > /tmp/ts.json
           python3 <<'PYEOF_INNER'
-          import json
+          import json, os, subprocess
           d = json.load(open('/tmp/ts.json'))
           names = sorted({p.get('HostName', '?') for p in d.get('Peer', {}).values()})
           print('tailnet peers:', ', '.join(names))
-          import os
-          want = os.environ.get('CP_HOST', '')
-          cands = [p['TailscaleIPs'][0] for p in d.get('Peer', {}).values() if p.get('HostName', '') == want]
-          open('/tmp/cpip.txt', 'w').write(cands[0] if cands else '')
+          wants = [w.strip() for w in os.environ.get('CP_HOSTS', '').split(',') if w.strip()]
+          by_host = {}
+          for p in d.get('Peer', {}).values():
+              h = p.get('HostName', '')
+              if h and h not in by_host and p.get('TailscaleIPs'):
+                  by_host[h] = p['TailscaleIPs'][0]
+          winner = ''
+          for w in wants:
+              ip = by_host.get(w, '')
+              if not ip:
+                  print('candidate missing:', w)
+                  continue
+              r = subprocess.run(['curl', '-sk', '-o', '/dev/null', '-w', '%{http_code}', '--max-time', '8', 'https://%s:6443/healthz' % ip], capture_output=True, text=True)
+              print('probe', w, ip, '->', (r.stdout or '000'))
+              if (r.stdout or '000') != '000':
+                  winner = ip
+                  print('selected:', w, ip)
+                  break
+          open('/tmp/cpip.txt', 'w').write(winner)
           PYEOF_INNER
-          [ -s /tmp/cpip.txt ] || { echo "FAIL: tailnet 上找不到 ${CP_HOST:-?}（见上方 peers 列表）"; exit 1; }
+          [ -s /tmp/cpip.txt ] || { echo "FAIL: 候选节点 6443 均不通"; exit 1; }
           echo "CPIP=$(cat /tmp/cpip.txt)" >> "$GITHUB_ENV"
       - name: load B kubeconfig (via tailnet)
         env:
