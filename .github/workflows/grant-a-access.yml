@@ -140,7 +140,7 @@ jobs:
           [ -n "$KC" ] || { echo "FAIL: 缺少 A_KUBECONFIG_${SCOPE}_B64"; exit 1; }
           printf '%s' "$KC" | base64 -d > /tmp/a.kubeconfig
           chmod 600 /tmp/a.kubeconfig
-          FP=$(kubectl config view --raw --minify --kubeconfig /tmp/a.kubeconfig -o jsonpath='{.users[0].user.client-certificate-data}' 2>/dev/null | base64 -d 2>/dev/null | openssl x509 -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2)
+          FP=$(kubectl config view --raw --minify --kubeconfig /tmp/a.kubeconfig -o jsonpath='{.users[0].user.client-certificate-data}' 2>/dev/null | base64 -d 2>/dev/null | openssl x509 -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2 || true)
           [ -n "$FP" ] || FP=unknown
           EXP=$(date -u -d "+${TTL} minutes" +%Y-%m-%dT%H:%M:%SZ)
           args=(--from-file=kubeconfig=/tmp/a.kubeconfig)
