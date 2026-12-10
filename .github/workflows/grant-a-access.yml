@@ -1,0 +1,125 @@
+name: grant-a-access
+# B→A 现签：把 A 的凭证按需写进 B 集群（ns ops-oc），默认不挂载。
+# 与 talos-prod/grant-peer-access 同参：target/scope/ttl/revoke。
+#
+# 过渡说明：当前 A 凭证来源是本仓 A_* secrets（talos-ops#4 删除前）。
+# 目标态是 A 钥匙只住 talos-prod；届时本文件改为 dispatch talos-prod 的签发 job，
+# 本仓不再保留 A_* 明文。见 k8s-platform#1 与 talos-ops#4 的依赖说明。
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "a-rescue（固定）"
+        type: choice
+        options: [a-rescue]
+        default: a-rescue
+        required: true
+      scope:
+        description: "deploy（日常/只读）| admin（救援，慎用）"
+        type: choice
+        options: [deploy, admin]
+        default: deploy
+        required: true
+      ttl:
+        description: "有效期（分钟，1-1440）"
+        type: string
+        default: "30"
+        required: true
+      revoke:
+        description: "true=立即撤销"
+        type: choice
+        options: ["false", "true"]
+        default: "false"
+        required: true
+      mount:
+        description: "true=同时挂到 ops-oc（默认 false）"
+        type: choice
+        options: ["false", "true"]
+        default: "false"
+        required: true
+permissions: {contents: read}
+concurrency: {group: grant-a-access, cancel-in-progress: false}
+env:
+  NS: ops-oc
+  SECRET: peer-creds
+jobs:
+  grant:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: install kubectl
+        run: |
+          curl -fsSL -o /usr/local/bin/kubectl "https://dl.k8s.io/release/v1.37.3/bin/linux/amd64/kubectl" || \
+          curl -fsSL -o /usr/local/bin/kubectl "https://dl.k8s.io/release/stable/bin/linux/amd64/kubectl"
+          chmod +x /usr/local/bin/kubectl
+          kubectl version --client
+      - name: load B kubeconfig
+        env:
+          B_KC: ${{ secrets.KUBECONFIG_ADMIN_B64 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          [ -n "$B_KC" ] || { echo "FAIL: KUBECONFIG_ADMIN_B64 缺失"; exit 1; }
+          printf '%s' "$B_KC" | base64 -d > /tmp/b.kubeconfig
+          chmod 600 /tmp/b.kubeconfig
+          echo "KUBECONFIG=/tmp/b.kubeconfig" >> "$GITHUB_ENV"
+      - name: revoke
+        if: ${{ inputs.revoke == 'true' }}
+        run: |
+          set -euo pipefail
+          kubectl -n "$NS" delete secret "$SECRET" --ignore-not-found
+          echo "revoked: $NS/$SECRET"
+      - name: grant
+        if: ${{ inputs.revoke != 'true' }}
+        env:
+          A_KC_ADMIN: ${{ secrets.A_KUBECONFIG_ADMIN_B64 }}
+          A_KC_DEPLOY: ${{ secrets.A_KUBECONFIG_DEPLOY_B64 }}
+          A_TC_ADMIN: ${{ secrets.A_TALOSCONFIG_ADMIN_B64 }}
+          SCOPE: ${{ inputs.scope }}
+          TTL: ${{ inputs.ttl }}
+          MOUNT: ${{ inputs.mount }}
+        run: |
+          set -euo pipefail
+          umask 077
+          case "$TTL" in ''|*[!0-9]*) echo "FAIL: ttl 必须是整数分钟"; exit 1;; esac
+          [ "$TTL" -ge 1 ] && [ "$TTL" -le 1440 ] || { echo "FAIL: ttl 超出 1-1440"; exit 1; }
+          case "$SCOPE" in
+            admin)  KC="$A_KC_ADMIN";  TC="$A_TC_ADMIN" ;;
+            deploy) KC="$A_KC_DEPLOY"; TC="" ;;
+            *) echo "FAIL: unknown scope"; exit 1 ;;
+          esac
+          [ -n "$KC" ] || { echo "FAIL: 缺少 A_KUBECONFIG_${SCOPE}_B64"; exit 1; }
+          printf '%s' "$KC" | base64 -d > /tmp/a.kubeconfig
+          chmod 600 /tmp/a.kubeconfig
+          FP=$(kubectl config view --raw --minify --kubeconfig /tmp/a.kubeconfig -o jsonpath='{.users[0].user.client-certificate-data}' 2>/dev/null | base64 -d 2>/dev/null | openssl x509 -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2)
+          [ -n "$FP" ] || FP=unknown
+          EXP=$(date -u -d "+${TTL} minutes" +%Y-%m-%dT%H:%M:%SZ)
+          args=(--from-file=kubeconfig=/tmp/a.kubeconfig)
+          if [ -n "$TC" ]; then
+            printf '%s' "$TC" | base64 -d > /tmp/a.talosconfig
+            chmod 600 /tmp/a.talosconfig
+            args+=(--from-file=talosconfig=/tmp/a.talosconfig)
+          fi
+          kubectl -n "$NS" create secret generic "$SECRET" "${args[@]}" \
+            --dry-run=client -o yaml \
+            | kubectl annotate --local -f - -o yaml \
+                "peer.link-seek/expires-at=$EXP" \
+                "peer.link-seek/scope=$SCOPE" \
+                "peer.link-seek/fingerprint=$FP" \
+                "peer.link-seek/granted-by=${GITHUB_ACTOR:-ci}" \
+            | kubectl label --local -f - -o yaml "peer.link-seek/managed=true" \
+            | kubectl apply -f -
+          echo "granted: $NS/$SECRET scope=$SCOPE ttl=${TTL}m expires=$EXP fingerprint=$FP mount=$MOUNT"
+      - name: mount (optional)
+        if: ${{ inputs.revoke != 'true' && inputs.mount == 'true' }}
+        run: |
+          set -euo pipefail
+          kubectl -n "$NS" patch deploy ops-oc --type=strategic -p \
+            '{"spec":{"template":{"spec":{"containers":[{"name":"ops-oc","env":[{"name":"PEER_KUBECONFIG","value":"/var/run/peer-creds/kubeconfig"},{"name":"PEER_TALOSCONFIG","value":"/var/run/peer-creds/talosconfig"}],"volumeMounts":[{"name":"peer-creds","mountPath":"/var/run/peer-creds","readOnly":true}]}],"volumes":[{"name":"peer-creds","secret":{"secretName":"peer-creds","optional":true}}]}}}}'
+          kubectl -n "$NS" rollout status deploy/ops-oc --timeout=5m
+      - name: verify
+        if: ${{ inputs.revoke != 'true' }}
+        run: |
+          set -euo pipefail
+          kubectl -n "$NS" get secret "$SECRET"
+          kubectl -n "$NS" get secret "$SECRET" -o jsonpath='{.metadata.annotations}{"\n"}'
