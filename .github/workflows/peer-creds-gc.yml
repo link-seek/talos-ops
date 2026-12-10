@@ -3,7 +3,7 @@ name: peer-creds-gc
 # 只处理带 peer.link-seek/managed=true 标签的 Secret，不碰其他 Secret。
 on:
   schedule:
-    - cron: "*/15 * * * *"
+    - cron: "*/5 * * * *"
   workflow_dispatch:
 permissions: {contents: read}
 concurrency: {group: peer-creds-gc, cancel-in-progress: false}
