@@ -23,7 +23,30 @@ jobs:
           curl -fsSL -o /usr/local/bin/kubectl "https://dl.k8s.io/release/stable/bin/linux/amd64/kubectl"
           chmod +x /usr/local/bin/kubectl
           kubectl version --client
-      - name: load B kubeconfig
+      - name: join tailnet (ephemeral)
+        env:
+          TS_API_KEY: ${{ secrets.TS_API_KEY }}
+        run: |
+          set -euo pipefail
+          [ -n "$TS_API_KEY" ] || { echo "FAIL: TS_API_KEY 缺失（talos-ops 仓 secrets）"; exit 1; }
+          curl -fsSL https://tailscale.com/install.sh | sh
+          KEY="$(curl -sS -m 30 -X POST -H "Authorization: Bearer $(printf '%s' "$TS_API_KEY" | tr -d '
+ ')" -H 'Content-Type: application/json' -d '{"capabilities":{"devices":{"create":{"reusable":false,"ephemeral":true,"preauthorized":true,"tags":["tag:github"]}}},"expirySeconds":1800}' https://api.tailscale.com/api/v2/tailnet/-/keys | python3 -c 'import json,sys;print(json.load(sys.stdin).get("key",""))')"
+          [ -n "$KEY" ] || { echo "FAIL: mint key"; exit 1; }
+          echo "::add-mask::$KEY"
+          sudo tailscale up --authkey="$KEY" --hostname="ci-ts-$GITHUB_RUN_ID" --accept-routes=false --accept-dns=false
+          tailscale status --json > /tmp/ts.json
+          python3 - <<'PY'
+          import json
+          d=json.load(open('/tmp/ts.json'))
+          names=sorted({p.get('HostName','?') for p in d.get('Peer',{}).values()})
+          print('tailnet peers:', ', '.join(names))
+          cands=[p['TailscaleIPs'][0] for p in d.get('Peer',{}).values() if 'talos-ops-cp' in p.get('HostName','')]
+          open('/tmp/cpip.txt','w').write(cands[0] if cands else '')
+          PY
+          [ -s /tmp/cpip.txt ] || { echo "FAIL: tailnet 上找不到 talos-ops-cp（见上方 peers 列表）"; exit 1; }
+          echo "CPIP=$(cat /tmp/cpip.txt)" >> "$GITHUB_ENV"
+      - name: load B kubeconfig (via tailnet)
         env:
           B_KC: ${{ secrets.KUBECONFIG_ADMIN_B64 }}
         run: |
@@ -31,8 +54,10 @@ jobs:
           umask 077
           [ -n "$B_KC" ] || { echo "FAIL: KUBECONFIG_ADMIN_B64 缺失"; exit 1; }
           printf '%s' "$B_KC" | base64 -d > /tmp/b.kubeconfig
+          sed -i "s|https://[^:]*:6443|https://${CPIP}:6443|" /tmp/b.kubeconfig
           chmod 600 /tmp/b.kubeconfig
           echo "KUBECONFIG=/tmp/b.kubeconfig" >> "$GITHUB_ENV"
+          kubectl -n ops-oc get secret ops-oc-breakglass -o name
       - name: verify token
         env:
           GH_TOKEN: ${{ secrets.AGENT_GITHUB_TOKEN }}
