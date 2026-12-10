@@ -5,6 +5,11 @@ name: sync-gh-token
 on:
   workflow_dispatch:
     inputs:
+      cp_host:
+        description: "B 控制面在 tailnet 上的 HostName"
+        type: string
+        default: "mesh-hw-69"
+        required: true
       apply:
         description: "true=写入集群；false=dry-run（默认）"
         type: boolean
@@ -26,8 +31,10 @@ jobs:
       - name: join tailnet (ephemeral)
         env:
           TS_API_KEY: ${{ secrets.TS_API_KEY }}
+          CP_HOST: ${{ inputs.cp_host }}
         run: |
           set -euo pipefail
+          [ -n "$CP_HOST" ] || { echo "FAIL: cp_host 为空"; exit 1; }
           [ -n "$TS_API_KEY" ] || { echo "FAIL: TS_API_KEY 缺失"; exit 1; }
           curl -fsSL https://tailscale.com/install.sh | sh
           CLEAN="$(printf '%s' "$TS_API_KEY" | tr -d '[:space:]')"
@@ -41,10 +48,12 @@ jobs:
           d = json.load(open('/tmp/ts.json'))
           names = sorted({p.get('HostName', '?') for p in d.get('Peer', {}).values()})
           print('tailnet peers:', ', '.join(names))
-          cands = [p['TailscaleIPs'][0] for p in d.get('Peer', {}).values() if 'talos-ops-cp' in p.get('HostName', '')]
+          import os
+          want = os.environ.get('CP_HOST', '')
+          cands = [p['TailscaleIPs'][0] for p in d.get('Peer', {}).values() if p.get('HostName', '') == want]
           open('/tmp/cpip.txt', 'w').write(cands[0] if cands else '')
           PYEOF_INNER
-          [ -s /tmp/cpip.txt ] || { echo "FAIL: tailnet 上找不到 talos-ops-cp（见上方 peers 列表）"; exit 1; }
+          [ -s /tmp/cpip.txt ] || { echo "FAIL: tailnet 上找不到 ${CP_HOST:-?}（见上方 peers 列表）"; exit 1; }
           echo "CPIP=$(cat /tmp/cpip.txt)" >> "$GITHUB_ENV"
       - name: load B kubeconfig (via tailnet)
         env:
