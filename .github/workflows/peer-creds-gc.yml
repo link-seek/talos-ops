@@ -17,7 +17,51 @@ jobs:
           curl -fsSL -o /usr/local/bin/kubectl "https://dl.k8s.io/release/v1.37.3/bin/linux/amd64/kubectl" || \
           curl -fsSL -o /usr/local/bin/kubectl "https://dl.k8s.io/release/stable/bin/linux/amd64/kubectl"
           chmod +x /usr/local/bin/kubectl
-      - name: load B kubeconfig
+      - name: inputs default
+        run: echo "CP_HOSTS=mesh-hw-69,ops-hw-cn9-cp1" >> "$GITHUB_ENV"
+      - name: join tailnet (ephemeral)
+        env:
+          TS_API_KEY: ${{ secrets.TS_API_KEY }}
+          CP_HOSTS: ${{ inputs.cp_hosts }}
+        run: |
+          set -euo pipefail
+          [ -n "$CP_HOSTS" ] || CP_HOSTS="mesh-hw-69,ops-hw-cn9-cp1"
+          [ -n "$TS_API_KEY" ] || { echo "FAIL: TS_API_KEY 缺失"; exit 1; }
+          curl -fsSL https://tailscale.com/install.sh | sh
+          CLEAN="$(printf '%s' "$TS_API_KEY" | tr -d '[:space:]')"
+          KEY="$(curl -sS -m 30 -X POST -H "Authorization: Bearer $CLEAN" -H 'Content-Type: application/json' -d '{"capabilities":{"devices":{"create":{"reusable":false,"ephemeral":true,"preauthorized":true,"tags":["tag:github"]}}},"expirySeconds":1800}' https://api.tailscale.com/api/v2/tailnet/-/keys | python3 -c 'import json,sys;print(json.load(sys.stdin).get("key",""))')"
+          [ -n "$KEY" ] || { echo "FAIL: mint key"; exit 1; }
+          echo "::add-mask::$KEY"
+          sudo tailscale up --authkey="$KEY" --hostname="ci-ts-$GITHUB_RUN_ID" --accept-routes=false --accept-dns=false
+          tailscale status --json > /tmp/ts.json
+          python3 <<'PYEOF_INNER'
+          import json, os, subprocess
+          d = json.load(open('/tmp/ts.json'))
+          names = sorted({p.get('HostName', '?') for p in d.get('Peer', {}).values()})
+          print('tailnet peers:', ', '.join(names))
+          wants = [w.strip() for w in os.environ.get('CP_HOSTS', '').split(',') if w.strip()]
+          by_host = {}
+          for p in d.get('Peer', {}).values():
+              h = p.get('HostName', '')
+              if h and h not in by_host and p.get('TailscaleIPs'):
+                  by_host[h] = p['TailscaleIPs'][0]
+          winner = ''
+          for w in wants:
+              ip = by_host.get(w, '')
+              if not ip:
+                  print('candidate missing:', w)
+                  continue
+              r = subprocess.run(['curl', '-sk', '-o', '/dev/null', '-w', '%{http_code}', '--max-time', '8', 'https://%s:6443/healthz' % ip], capture_output=True, text=True)
+              print('probe', w, ip, '->', (r.stdout or '000'))
+              if (r.stdout or '000') != '000':
+                  winner = ip
+                  print('selected:', w, ip)
+                  break
+          open('/tmp/cpip.txt', 'w').write(winner)
+          PYEOF_INNER
+          [ -s /tmp/cpip.txt ] || { echo "FAIL: 候选节点 6443 均不通"; exit 1; }
+          echo "CPIP=$(cat /tmp/cpip.txt)" >> "$GITHUB_ENV"
+      - name: load B kubeconfig (via tailnet)
         env:
           B_KC: ${{ secrets.KUBECONFIG_ADMIN_B64 }}
         run: |
@@ -25,8 +69,10 @@ jobs:
           umask 077
           [ -n "$B_KC" ] || { echo "FAIL: KUBECONFIG_ADMIN_B64 缺失"; exit 1; }
           printf '%s' "$B_KC" | base64 -d > /tmp/b.kubeconfig
+          sed -i "s|https://[^:]*:6443|https://${CPIP}:6443|" /tmp/b.kubeconfig
           chmod 600 /tmp/b.kubeconfig
           echo "KUBECONFIG=/tmp/b.kubeconfig" >> "$GITHUB_ENV"
+          export KUBECONFIG=/tmp/b.kubeconfig
       - name: delete expired
         run: |
           set -euo pipefail
