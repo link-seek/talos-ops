@@ -1,5 +1,6 @@
 name: grant-a-access
-# B→A 现签：把 A 的凭证按需写进 B 集群（ns ops-oc），默认不挂载。
+# B→A 现签：把 A 的 admin 凭证按需写进 B 集群（ns ops-oc/peer-admin）。
+# 常驻 peer-creds 不动；peer-admin 带 TTL，由 peer-creds-gc 回收。
 # 与 talos-prod/grant-peer-access 同参：target/scope/ttl/revoke。
 #
 # 过渡说明：当前 A 凭证来源是本仓 A_* secrets（talos-ops#4 删除前）。
@@ -41,7 +42,7 @@ permissions: {contents: read}
 concurrency: {group: grant-a-access, cancel-in-progress: false}
 env:
   NS: ops-oc
-  SECRET: peer-creds
+  SECRET: peer-admin
 jobs:
   grant:
     runs-on: ubuntu-latest
@@ -110,13 +111,9 @@ jobs:
             | kubectl label --local -f - -o yaml "peer.link-seek/managed=true" \
             | kubectl apply -f -
           echo "granted: $NS/$SECRET scope=$SCOPE ttl=${TTL}m expires=$EXP fingerprint=$FP mount=$MOUNT"
-      - name: mount (optional)
+      - name: mount note
         if: ${{ inputs.revoke != 'true' && inputs.mount == 'true' }}
-        run: |
-          set -euo pipefail
-          kubectl -n "$NS" patch deploy ops-oc --type=strategic -p \
-            '{"spec":{"template":{"spec":{"containers":[{"name":"ops-oc","env":[{"name":"PEER_KUBECONFIG","value":"/var/run/peer-creds/kubeconfig"},{"name":"PEER_TALOSCONFIG","value":"/var/run/peer-creds/talosconfig"}],"volumeMounts":[{"name":"peer-creds","mountPath":"/var/run/peer-creds","readOnly":true}]}],"volumes":[{"name":"peer-creds","secret":{"secretName":"peer-creds","optional":true}}]}}}}'
-          kubectl -n "$NS" rollout status deploy/ops-oc --timeout=5m
+        run: echo "peer-admin 已由 Deployment 常驻可选挂载（/var/run/peer-admin），无需 patch"
       - name: verify
         if: ${{ inputs.revoke != 'true' }}
         run: |
