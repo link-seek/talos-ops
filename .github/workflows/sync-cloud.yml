@@ -1,0 +1,132 @@
+name: sync-cloud
+# 把云 AK 同步进 B 集群 ops-oc-cloud Secret（写权限；写操作必须人工确认，见 AGENTS.md）。
+# 默认 dry-run（只读探针）；apply=true 才写入。
+# 沿用 rotate-opencode-key 范式：先只读探针，失败即中止不动集群。
+on:
+  workflow_dispatch:
+    inputs:
+      cp_hosts:
+        description: "B 控制面候选 HostName（逗号分隔，逐个探活 6443）"
+        type: string
+        default: "mesh-hw-69,ops-hw-cn9-cp1"
+        required: true
+      apply:
+        description: "true=写入集群；false=dry-run（默认）"
+        type: boolean
+        default: false
+        required: true
+permissions: {contents: read}
+concurrency: {group: sync-gh-token, cancel-in-progress: false}
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: install kubectl
+        run: |
+          curl -fsSL -o /usr/local/bin/kubectl "https://dl.k8s.io/release/v1.37.3/bin/linux/amd64/kubectl" || \
+          curl -fsSL -o /usr/local/bin/kubectl "https://dl.k8s.io/release/stable/bin/linux/amd64/kubectl"
+          chmod +x /usr/local/bin/kubectl
+          kubectl version --client
+      - name: join tailnet (ephemeral)
+        env:
+          TS_API_KEY: ${{ secrets.TS_API_KEY }}
+          CP_HOSTS: ${{ inputs.cp_hosts }}
+        run: |
+          set -euo pipefail
+          [ -n "$CP_HOSTS" ] || { echo "FAIL: cp_hosts 为空"; exit 1; }
+          [ -n "$TS_API_KEY" ] || { echo "FAIL: TS_API_KEY 缺失"; exit 1; }
+          curl -fsSL https://tailscale.com/install.sh | sh
+          CLEAN="$(printf '%s' "$TS_API_KEY" | tr -d '[:space:]')"
+          KEY="$(curl -sS -m 30 -X POST -H "Authorization: Bearer $CLEAN" -H 'Content-Type: application/json' -d '{"capabilities":{"devices":{"create":{"reusable":false,"ephemeral":true,"preauthorized":true,"tags":["tag:github"]}}},"expirySeconds":1800}' https://api.tailscale.com/api/v2/tailnet/-/keys | python3 -c 'import json,sys;print(json.load(sys.stdin).get("key",""))')"
+          [ -n "$KEY" ] || { echo "FAIL: mint key"; exit 1; }
+          echo "::add-mask::$KEY"
+          sudo tailscale up --authkey="$KEY" --hostname="ci-ts-$GITHUB_RUN_ID" --accept-routes=false --accept-dns=false
+          tailscale status --json > /tmp/ts.json
+          python3 <<'PYEOF_INNER'
+          import json, os, subprocess
+          d = json.load(open('/tmp/ts.json'))
+          names = sorted({p.get('HostName', '?') for p in d.get('Peer', {}).values()})
+          print('tailnet peers:', ', '.join(names))
+          wants = [w.strip() for w in os.environ.get('CP_HOSTS', '').split(',') if w.strip()]
+          by_host = {}
+          for p in d.get('Peer', {}).values():
+              h = p.get('HostName', '')
+              if h and h not in by_host and p.get('TailscaleIPs'):
+                  by_host[h] = p['TailscaleIPs'][0]
+          winner = ''
+          for w in wants:
+              ip = by_host.get(w, '')
+              if not ip:
+                  print('candidate missing:', w)
+                  continue
+              r = subprocess.run(['curl', '-sk', '-o', '/dev/null', '-w', '%{http_code}', '--max-time', '8', 'https://%s:6443/healthz' % ip], capture_output=True, text=True)
+              print('probe', w, ip, '->', (r.stdout or '000'))
+              if (r.stdout or '000') != '000':
+                  winner = ip
+                  print('selected:', w, ip)
+                  break
+          open('/tmp/cpip.txt', 'w').write(winner)
+          PYEOF_INNER
+          [ -s /tmp/cpip.txt ] || { echo "FAIL: 候选节点 6443 均不通"; exit 1; }
+          echo "CPIP=$(cat /tmp/cpip.txt)" >> "$GITHUB_ENV"
+      - name: load B kubeconfig (via tailnet)
+        env:
+          B_KC: ${{ secrets.KUBECONFIG_ADMIN_B64 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          [ -n "$B_KC" ] || { echo "FAIL: KUBECONFIG_ADMIN_B64 缺失"; exit 1; }
+          printf '%s' "$B_KC" | base64 -d > /tmp/b.kubeconfig
+          sed -i "s|https://[^:]*:6443|https://${CPIP}:6443|" /tmp/b.kubeconfig
+          chmod 600 /tmp/b.kubeconfig
+          echo "KUBECONFIG=/tmp/b.kubeconfig" >> "$GITHUB_ENV"
+          export KUBECONFIG=/tmp/b.kubeconfig
+          kubectl -n ops-oc get secret ops-oc-breakglass -o name
+      - name: verify cloud (read-only probes)
+        env:
+          HUAWEI_AK: ${{ secrets.PROD_HCLOUD_AK }}
+          HUAWEI_SK: ${{ secrets.PROD_HCLOUD_SK }}
+          ALI_AK: ${{ secrets.ALI_AK }}
+          ALI_SK: ${{ secrets.ALI_SK }}
+          OCI_USER: ${{ secrets.OCI_USER }}
+          OCI_TENANCY: ${{ secrets.OCI_TENANCY }}
+          OCI_FINGERPRINT: ${{ secrets.OCI_FINGERPRINT }}
+          OCI_REGION: ${{ secrets.OCI_REGION }}
+          OCI_KEY_CONTENT: ${{ secrets.OCI_KEY_CONTENT }}
+        run: |
+          set -euo pipefail
+          umask 077
+          [ -n "$HUAWEI_AK" ] && [ -n "$HUAWEI_SK" ] || { echo "FAIL: 华为 AK 缺失"; exit 1; }
+          [ -n "$ALI_AK" ] && [ -n "$ALI_SK" ] || { echo "FAIL: 阿里 AK 缺失"; exit 1; }
+          echo "hw_ak_len=${#HUAWEI_AK} ali_ak_len=${#ALI_AK}"
+          if [ -n "$OCI_KEY_CONTENT" ]; then echo "oci_key_len=${#OCI_KEY_CONTENT}"; else echo "WARN: OCI 缺失，跳过"; fi
+          printf '%s' "$HUAWEI_AK" | sha256sum | cut -c1-16 | sed 's/^/hw_fingerprint=/'
+          printf '%s' "$ALI_AK" | sha256sum | cut -c1-16 | sed 's/^/ali_fingerprint=/'
+      - name: write secret
+        if: ${{ inputs.apply == true }}
+        env:
+          HUAWEI_AK: ${{ secrets.PROD_HCLOUD_AK }}
+          HUAWEI_SK: ${{ secrets.PROD_HCLOUD_SK }}
+          ALI_AK: ${{ secrets.ALI_AK }}
+          ALI_SK: ${{ secrets.ALI_SK }}
+          OCI_USER: ${{ secrets.OCI_USER }}
+          OCI_TENANCY: ${{ secrets.OCI_TENANCY }}
+          OCI_FINGERPRINT: ${{ secrets.OCI_FINGERPRINT }}
+          OCI_REGION: ${{ secrets.OCI_REGION }}
+          OCI_KEY_CONTENT: ${{ secrets.OCI_KEY_CONTENT }}
+        run: |
+          set -euo pipefail
+          umask 077
+          cat > /tmp/hw_ak <<<"$HUAWEI_AK"; cat > /tmp/hw_sk <<<"$HUAWEI_SK"
+          cat > /tmp/ali_ak <<<"$ALI_AK"; cat > /tmp/ali_sk <<<"$ALI_SK"
+          args=(--from-file=HUAWEI_AK=/tmp/hw_ak --from-file=HUAWEI_SK=/tmp/hw_sk --from-file=ALI_AK=/tmp/ali_ak --from-file=ALI_SK=/tmp/ali_sk)
+          if [ -n "$OCI_KEY_CONTENT" ]; then
+            printf '%s' "$OCI_KEY_CONTENT" > /tmp/oci_key; chmod 600 /tmp/oci_key
+            cat > /tmp/oci_user <<<"$OCI_USER"; cat > /tmp/oci_tenancy <<<"$OCI_TENANCY"
+            cat > /tmp/oci_fp <<<"$OCI_FINGERPRINT"; cat > /tmp/oci_region <<<"$OCI_REGION"
+            args+=(--from-file=OCI_KEY_CONTENT=/tmp/oci_key --from-file=OCI_USER=/tmp/oci_user --from-file=OCI_TENANCY=/tmp/oci_tenancy --from-file=OCI_FINGERPRINT=/tmp/oci_fp --from-file=OCI_REGION=/tmp/oci_region)
+          fi
+          kubectl -n ops-oc create secret generic ops-oc-cloud "${args[@]}" --dry-run=client -o yaml | kubectl apply -f -
+          kubectl -n ops-oc get secret ops-oc-cloud -o jsonpath='{.data}' | python3 -c "import json,sys;print({k:len(v) for k,v in json.load(sys.stdin).items()})"
+          rm -f /tmp/hw_ak /tmp/hw_sk /tmp/ali_ak /tmp/ali_sk /tmp/oci_key /tmp/oci_user /tmp/oci_tenancy /tmp/oci_fp /tmp/oci_region
