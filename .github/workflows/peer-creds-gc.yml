@@ -1,0 +1,54 @@
+name: peer-creds-gc
+# TTL 回收：删除 ops-oc/peer-creds 中已过期的现签凭证。
+# 只处理带 peer.link-seek/managed=true 标签的 Secret，不碰其他 Secret。
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+permissions: {contents: read}
+concurrency: {group: peer-creds-gc, cancel-in-progress: false}
+jobs:
+  gc:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: install kubectl
+        run: |
+          curl -fsSL -o /usr/local/bin/kubectl "https://dl.k8s.io/release/v1.37.3/bin/linux/amd64/kubectl" || \
+          curl -fsSL -o /usr/local/bin/kubectl "https://dl.k8s.io/release/stable/bin/linux/amd64/kubectl"
+          chmod +x /usr/local/bin/kubectl
+      - name: load B kubeconfig
+        env:
+          B_KC: ${{ secrets.KUBECONFIG_ADMIN_B64 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          [ -n "$B_KC" ] || { echo "FAIL: KUBECONFIG_ADMIN_B64 缺失"; exit 1; }
+          printf '%s' "$B_KC" | base64 -d > /tmp/b.kubeconfig
+          chmod 600 /tmp/b.kubeconfig
+          echo "KUBECONFIG=/tmp/b.kubeconfig" >> "$GITHUB_ENV"
+      - name: delete expired
+        run: |
+          set -euo pipefail
+          kubectl -n ops-oc get secret -l peer.link-seek/managed=true -o json > /tmp/secrets.json
+          python3 - <<'PY' > /tmp/expired.txt
+          import json, datetime
+          d = json.load(open('/tmp/secrets.json'))
+          now = datetime.datetime.now(datetime.timezone.utc)
+          for it in d.get('items', []):
+              exp = (it.get('metadata', {}).get('annotations') or {}).get('peer.link-seek/expires-at', '')
+              try:
+                  t = datetime.datetime.strptime(exp, '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=datetime.timezone.utc)
+              except Exception:
+                  continue
+              if t <= now:
+                  print(it['metadata']['name'])
+          PY
+          if [ -s /tmp/expired.txt ]; then
+            while read -r s; do
+              kubectl -n ops-oc delete secret "$s"
+              echo "expired: $s"
+            done < /tmp/expired.txt
+          else
+            echo "no expired peer-creds"
+          fi
