@@ -118,13 +118,13 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          cat > /tmp/hw_ak <<<"$HUAWEI_AK"; cat > /tmp/hw_sk <<<"$HUAWEI_SK"
-          cat > /tmp/ali_ak <<<"$ALI_AK"; cat > /tmp/ali_sk <<<"$ALI_SK"
+          printf '%s' "$HUAWEI_AK" > /tmp/hw_ak; printf '%s' "$HUAWEI_SK" > /tmp/hw_sk
+          printf '%s' "$ALI_AK" > /tmp/ali_ak; printf '%s' "$ALI_SK" > /tmp/ali_sk
           args=(--from-file=HUAWEI_AK=/tmp/hw_ak --from-file=HUAWEI_SK=/tmp/hw_sk --from-file=ALI_AK=/tmp/ali_ak --from-file=ALI_SK=/tmp/ali_sk)
           if [ -n "$OCI_KEY_CONTENT" ]; then
             printf '%s' "$OCI_KEY_CONTENT" > /tmp/oci_key; chmod 600 /tmp/oci_key
-            cat > /tmp/oci_user <<<"$OCI_USER"; cat > /tmp/oci_tenancy <<<"$OCI_TENANCY"
-            cat > /tmp/oci_fp <<<"$OCI_FINGERPRINT"; cat > /tmp/oci_region <<<"$OCI_REGION"
+            printf '%s' "$OCI_USER" > /tmp/oci_user; printf '%s' "$OCI_TENANCY" > /tmp/oci_tenancy
+            printf '%s' "$OCI_FINGERPRINT" > /tmp/oci_fp; printf '%s' "$OCI_REGION" > /tmp/oci_region
             args+=(--from-file=OCI_KEY_CONTENT=/tmp/oci_key --from-file=OCI_USER=/tmp/oci_user --from-file=OCI_TENANCY=/tmp/oci_tenancy --from-file=OCI_FINGERPRINT=/tmp/oci_fp --from-file=OCI_REGION=/tmp/oci_region)
           fi
           kubectl -n ops-oc create secret generic ops-oc-cloud "${args[@]}" --dry-run=client -o yaml | kubectl apply -f -
