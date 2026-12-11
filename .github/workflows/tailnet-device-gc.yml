@@ -8,7 +8,11 @@ on:
       hostname:
         description: "要删的设备 HostName（精确匹配，如 mesh-oci-proxy）"
         type: string
-        required: true
+        required: false
+      ip:
+        description: "要删的设备 IP（精确匹配，用于同名设备只删旧 IP 的场景）"
+        type: string
+        required: false
       dry_run:
         description: "true=只列不删（默认）；false=真删"
         type: choice
@@ -32,6 +36,7 @@ jobs:
     env:
       TS_API_KEY: ${{ secrets.TS_API_KEY }}
       HOSTNAME: ${{ inputs.hostname }}
+      TARGET_IP: ${{ inputs.ip }}
       DRY_RUN: ${{ inputs.dry_run }}
       CONFIRM: ${{ inputs.confirm }}
     steps:
@@ -39,9 +44,10 @@ jobs:
         run: |
           set -euo pipefail
           [ -n "${TS_API_KEY:-}" ] || { echo "FAIL: TS_API_KEY 缺失"; exit 1; }
-          [ -n "${HOSTNAME:-}" ] || { echo "FAIL: hostname 为空"; exit 1; }
-          if [ "$DRY_RUN" != "true" ] && [ "$CONFIRM" != "REMOVE-$HOSTNAME" ]; then
-            echo "FAIL: 真删需 confirm=REMOVE-$HOSTNAME（当前: '$CONFIRM'）"; exit 1
+          [ -n "${HOSTNAME:-}" ] || [ -n "${TARGET_IP:-}" ] || { echo "FAIL: hostname 与 ip 至少给一个"; exit 1; }
+          LABEL="${HOSTNAME:-$TARGET_IP}"
+          if [ "$DRY_RUN" != "true" ] && [ "$CONFIRM" != "REMOVE-$LABEL" ]; then
+            echo "FAIL: 真删需 confirm=REMOVE-$LABEL（当前: '$CONFIRM'）"; exit 1
           fi
 
       - name: 列出全部设备
@@ -67,7 +73,12 @@ jobs:
           import json, os
           d = json.load(open('/tmp/devices.json'))
           want = os.environ['HOSTNAME']
-          hits = [x for x in d.get('devices', []) if x.get('hostname') == want]
+          want = os.environ.get('HOSTNAME') or ''
+          want_ip = os.environ.get('TARGET_IP') or ''
+          if want_ip:
+              hits = [x for x in d.get('devices', []) if want_ip in (x.get('addresses') or [])]
+          else:
+              hits = [x for x in d.get('devices', []) if x.get('hostname') == want]
           print(f"HITS={len(hits)}")
           if len(hits) == 1:
               print(f"DEVICE_ID={hits[0]['id']}")
@@ -88,13 +99,13 @@ jobs:
           set -euo pipefail
           . /tmp/target.env
           CLEAN="$(printf '%s' "$TS_API_KEY" | tr -d '[:space:]')"
-          echo "deleting $HOSTNAME id=$DEVICE_ID ips=$DEVICE_IPS"
+          echo "deleting ${HOSTNAME:-$TARGET_IP} id=$DEVICE_ID ips=$DEVICE_IPS"
           code=$(curl -sS -m 30 -o /tmp/del.out -w '%{http_code}' -X DELETE \
             -H "Authorization: Bearer $CLEAN" \
             "https://api.tailscale.com/api/v2/device/$DEVICE_ID")
           echo "HTTP $code"; head -c 300 /tmp/del.out || true; echo
           [ "$code" = "200" ] || { echo "FAIL: 删除未成功"; exit 1; }
-          echo "deleted: $HOSTNAME ($DEVICE_IPS)"
+          echo "deleted: ${HOSTNAME:-$TARGET_IP} ($DEVICE_IPS)"
 
       - name: 删除后复查
         if: ${{ inputs.dry_run == 'false' }}
