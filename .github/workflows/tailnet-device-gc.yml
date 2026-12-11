@@ -1,0 +1,113 @@
+name: tailnet-device-gc
+# 清理 tailnet 上的离线/重复设备（只删设备条目，不动机器本身）。
+# 默认 dry_run=true：只列设备，不删。
+# 真删需要 confirm 输入 REMOVE-<hostname>，且 hostname 必须精确匹配。
+on:
+  workflow_dispatch:
+    inputs:
+      hostname:
+        description: "要删的设备 HostName（精确匹配，如 mesh-oci-proxy）"
+        type: string
+        required: true
+      dry_run:
+        description: "true=只列不删（默认）；false=真删"
+        type: choice
+        options: ["true", "false"]
+        default: "true"
+        required: true
+      confirm:
+        description: "dry_run=false 时输入 REMOVE-<hostname>"
+        type: string
+        required: false
+        default: ""
+permissions:
+  contents: read
+concurrency:
+  group: tailnet-device-gc
+  cancel-in-progress: false
+jobs:
+  gc:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      TS_API_KEY: ${{ secrets.TS_API_KEY }}
+      HOSTNAME: ${{ inputs.hostname }}
+      DRY_RUN: ${{ inputs.dry_run }}
+      CONFIRM: ${{ inputs.confirm }}
+    steps:
+      - name: 前置检查
+        run: |
+          set -euo pipefail
+          [ -n "${TS_API_KEY:-}" ] || { echo "FAIL: TS_API_KEY 缺失"; exit 1; }
+          [ -n "${HOSTNAME:-}" ] || { echo "FAIL: hostname 为空"; exit 1; }
+          if [ "$DRY_RUN" != "true" ] && [ "$CONFIRM" != "REMOVE-$HOSTNAME" ]; then
+            echo "FAIL: 真删需 confirm=REMOVE-$HOSTNAME（当前: '$CONFIRM'）"; exit 1
+          fi
+
+      - name: 列出全部设备
+        run: |
+          set -euo pipefail
+          CLEAN="$(printf '%s' "$TS_API_KEY" | tr -d '[:space:]')"
+          curl -sS -m 30 -H "Authorization: Bearer $CLEAN" \
+            'https://api.tailscale.com/api/v2/tailnet/-/devices' -o /tmp/devices.json
+          python3 - <<'PY'
+          import json
+          d = json.load(open('/tmp/devices.json'))
+          devs = d.get('devices', [])
+          print(f"共 {len(devs)} 台：")
+          for x in devs:
+              print(f"  {x.get('hostname','?'):30} id={x.get('id','?')} ips={x.get('addresses')} os={x.get('os')} lastSeen={x.get('lastSeen','?')}")
+          PY
+
+      - name: 定位目标
+        id: find
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' > /tmp/target.env
+          import json, os
+          d = json.load(open('/tmp/devices.json'))
+          want = os.environ['HOSTNAME']
+          hits = [x for x in d.get('devices', []) if x.get('hostname') == want]
+          print(f"HITS={len(hits)}")
+          if len(hits) == 1:
+              print(f"DEVICE_ID={hits[0]['id']}")
+              print(f"DEVICE_IPS={','.join(hits[0].get('addresses') or [])}")
+          elif len(hits) > 1:
+              print("ERROR=duplicate-hostname")
+          else:
+              print("ERROR=not-found")
+          PY
+          cat /tmp/target.env
+          grep -q '^DEVICE_ID=' /tmp/target.env || { echo "未唯一定位，停止（不做模糊删除）"; exit 1; }
+          . /tmp/target.env
+          echo "device_id=$DEVICE_ID" >> "$GITHUB_OUTPUT"
+
+      - name: 删除（dry_run=false）
+        if: ${{ inputs.dry_run == 'false' }}
+        run: |
+          set -euo pipefail
+          . /tmp/target.env
+          CLEAN="$(printf '%s' "$TS_API_KEY" | tr -d '[:space:]')"
+          echo "deleting $HOSTNAME id=$DEVICE_ID ips=$DEVICE_IPS"
+          code=$(curl -sS -m 30 -o /tmp/del.out -w '%{http_code}' -X DELETE \
+            -H "Authorization: Bearer $CLEAN" \
+            "https://api.tailscale.com/api/v2/device/$DEVICE_ID")
+          echo "HTTP $code"; head -c 300 /tmp/del.out || true; echo
+          [ "$code" = "200" ] || { echo "FAIL: 删除未成功"; exit 1; }
+          echo "deleted: $HOSTNAME ($DEVICE_IPS)"
+
+      - name: 删除后复查
+        if: ${{ inputs.dry_run == 'false' }}
+        run: |
+          set -euo pipefail
+          CLEAN="$(printf '%s' "$TS_API_KEY" | tr -d '[:space:]')"
+          curl -sS -m 30 -H "Authorization: Bearer $CLEAN" \
+            'https://api.tailscale.com/api/v2/tailnet/-/devices' -o /tmp/after.json
+          python3 - <<'PY'
+          import json, os
+          want = os.environ['HOSTNAME']
+          d = json.load(open('/tmp/after.json'))
+          left = [x for x in d.get('devices', []) if x.get('hostname') == want]
+          print(f"remaining {want}: {len(left)}")
+          assert not left, "设备仍存在"
+          PY
